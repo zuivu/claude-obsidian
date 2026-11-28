@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from claude_obsidian import lint_engine
+from claude_obsidian.ledgers import stable_source_id
 
 FIXTURES = ROOT / "tests" / "fixtures" / "lint-nvk"
 AS_OF = "2026-11-01"
@@ -69,6 +70,8 @@ DEFECT_FIXTURES = {
     "coverage-gap": "coverage_gaps",
     "tag-near-duplicate": "tag_near_duplicates",
     "legacy-alias": "legacy_aliases",
+    "stale-page": "stale_pages",
+    "invalid-volatility": "invalid_volatility",
 }
 
 DEAD_LINK = {"wiki/index.md": (FIXTURES / "clean/wiki/index.md").read_text(encoding="utf-8") + "- [[Gone]]\n"}
@@ -223,6 +226,55 @@ class DefectFixtureTests(unittest.TestCase):
               "value": "research", "canonical": "concept"}],
             _lint(FIXTURES / "legacy-alias")["legacy_aliases"],
         )
+
+
+    def test_volatility_window_ages_from_updated(self) -> None:
+        vault = FIXTURES / "stale-page"
+        self.assertEqual(
+            [{"path": "wiki/Note.md", "line": 6, "reason": "updated-age", "volatility": "hot",
+              "age_days": 304, "threshold_days": 30}],
+            _lint(vault)["stale_pages"],
+        )
+        self.assertEqual([], lint_engine.lint_vault(vault, as_of="2026-01-31")["stale_pages"])
+
+    def test_claim_ages_by_its_supporting_source_refresh_date(self) -> None:
+        locator = "https://example.org/paper"
+        source_id = stable_source_id("url", locator, None)
+        ledgers = {
+            "wiki/meta/ledgers/source-ledger.json": json.dumps({
+                "schema": "claude-obsidian.source-ledger.v1",
+                "generated_at": "2026-01-02T00:00:00Z",
+                "sources": {source_id: {
+                    "origin": {"kind": "url", "locator": locator},
+                    "content_kind": "webpage", "authority": "primary",
+                    "review_status": "active", "title": "Paper", "content_sha256": None,
+                    "retrieved_at": "2026-01-01", "refresh_due": "2026-06-01",
+                    "pages": ["wiki/sources/Paper.md"],
+                }},
+            }),
+            "wiki/meta/ledgers/claim-ledger.json": json.dumps({
+                "schema": "claude-obsidian.claim-ledger.v1",
+                "generated_at": "2026-01-02T00:00:00Z",
+                "claims": {"clm-idea": {
+                    "text": "Idea builds on Paper.", "risk": "normal",
+                    "assessment": "provisional", "confidence": "medium",
+                    "location": {"path": "wiki/concepts/Idea.md", "anchor": None},
+                    "evidence": [{"source_id": source_id, "relation": "supports", "locator": None}],
+                }},
+            }),
+        }
+        idea = (FIXTURES / "clean/wiki/concepts/Idea.md").read_text(encoding="utf-8")
+        ledgers["wiki/concepts/Idea.md"] = idea.replace("volatility: warm\n", "claim_ids:\n  - clm-idea\n")
+        with _TempVault("clean", ledgers) as vault:
+            report = _lint(vault)
+            before_due = lint_engine.lint_vault(vault, as_of="2026-05-01")
+        self.assertEqual({"stale_pages"}, _nonzero(report))
+        self.assertEqual(
+            [{"path": "wiki/concepts/Idea.md", "line": 9, "reason": "source-refresh-due",
+              "claim_id": "clm-idea", "source_id": source_id, "refresh_due": "2026-06-01"}],
+            report["stale_pages"],
+        )
+        self.assertEqual(set(), _nonzero(before_due))
 
 
 if __name__ == "__main__":

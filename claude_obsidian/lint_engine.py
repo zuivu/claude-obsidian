@@ -104,7 +104,12 @@ CATEGORY_SEVERITY: dict[str, str] = {
     "coverage_gaps": "suggestion",  # C6
     "tag_near_duplicates": "warning",  # C5
     "legacy_aliases": "warning",  # C13
+    "stale_pages": "warning",  # C14
+    "invalid_volatility": "warning",  # C15
 }
+
+# nvk C14 review windows in days. A page without `volatility` is not aged.
+_VOLATILITY_DAYS = {"hot": 30, "warm": 180, "cold": 365}
 
 # Synthesized page types expected to cite evidence (nvk C18). A `session` page
 # is conversation-derived, nvk's `compiled-from: conversation` exemption, but
@@ -1565,6 +1570,15 @@ def _page_type(page: _Page) -> str | None:
     return LEGACY_TYPE_ALIASES.get(value, value) if isinstance(value, str) else None
 
 
+def _date_value(value: Any) -> date | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return date.fromisoformat(value[:10])
+    except ValueError:
+        return None
+
+
 def _tag_key(tag: str) -> str:
     """Fold case, separators, and one plural `s`, so `LLMs` meets `llm`."""
     key = re.sub(r"[\s_-]+", "", tag.casefold().lstrip("#"))
@@ -2075,12 +2089,15 @@ def lint_vault(
     # `claim_ids` names claim-ledger records.
     page_types = {page.path: _page_type(page) for page in wiki_pages}
     claims = claim_ledger.get("claims") if claim_ledger is not None else None
+    ledger_sources = source_ledger.get("sources") if source_ledger is not None else None
     unresolved_sources: list[dict[str, Any]] = []
     unresolved_claims: list[dict[str, Any]] = []
     missing_sources: list[dict[str, Any]] = []
     cited_sources: set[str] = set()
     legacy_aliases: list[dict[str, Any]] = []
     tag_pages: dict[str, set[str]] = {}
+    stale_pages: list[dict[str, Any]] = []
+    invalid_volatility: list[dict[str, Any]] = []
     for page in wiki_pages:
         values = page.frontmatter.values
         for link in _property_links(page, "sources"):
@@ -2144,6 +2161,38 @@ def lint_vault(
             })
         for tag in _string_values(values.get("tags")):
             tag_pages.setdefault(tag, set()).add(page.path)
+        # nvk C14/C15. nvk ages `verified`; this fork has no such field, so a
+        # page ages from `updated`, and ledger-linked claims age by source.
+        if "volatility" in values:
+            volatility = values["volatility"]
+            threshold = _VOLATILITY_DAYS.get(volatility) if isinstance(volatility, str) else None
+            updated = _date_value(values.get("updated"))
+            if threshold is None:
+                invalid_volatility.append({
+                    "path": page.path, "line": page.frontmatter.value_lines["volatility"],
+                    "target": str(volatility),
+                })
+            elif updated is not None and (audit_date - updated).days > threshold:
+                stale_pages.append({
+                    "path": page.path, "line": page.frontmatter.value_lines["updated"],
+                    "reason": "updated-age", "volatility": volatility,
+                    "age_days": (audit_date - updated).days, "threshold_days": threshold,
+                })
+        for claim_id in claim_ids:
+            record = claims.get(claim_id) if isinstance(claims, Mapping) else None
+            evidence = record.get("evidence") if isinstance(record, Mapping) else None
+            for item in evidence if isinstance(evidence, list) else []:
+                if not isinstance(item, Mapping) or item.get("relation") != "supports":
+                    continue
+                source = (ledger_sources.get(item.get("source_id"))
+                          if isinstance(ledger_sources, Mapping) else None)
+                due = _date_value(source.get("refresh_due")) if isinstance(source, Mapping) else None
+                if due is not None and due < audit_date:
+                    stale_pages.append({
+                        "path": page.path, "line": page.frontmatter.value_lines["claim_ids"],
+                        "reason": "source-refresh-due", "claim_id": claim_id,
+                        "source_id": item["source_id"], "refresh_due": due.isoformat(),
+                    })
     coverage_gaps = [
         {"path": page.path}
         for page in wiki_pages
@@ -2169,6 +2218,8 @@ def lint_vault(
         })
     tag_near_duplicates.sort(key=lambda entry: _path_sort_key(entry["tags"][0]))
     legacy_aliases.sort(key=_entry_sort_key)
+    stale_pages.sort(key=_entry_sort_key)
+    invalid_volatility.sort(key=_entry_sort_key)
     unresolved_sources.sort(key=_entry_sort_key)
     unresolved_claims.sort(key=_entry_sort_key)
     missing_sources.sort(key=_entry_sort_key)
@@ -2206,6 +2257,8 @@ def lint_vault(
         "coverage_gaps": coverage_gaps,
         "tag_near_duplicates": tag_near_duplicates,
         "legacy_aliases": legacy_aliases,
+        "stale_pages": stale_pages,
+        "invalid_volatility": invalid_volatility,
     }
     category_counts = {name: len(entries) for name, entries in categories.items()}
     severity_counts = dict.fromkeys(SEVERITIES, 0)
@@ -2256,6 +2309,7 @@ def lint_vault(
                 "PDF page counts and rendering are not checked",
                 "Base formulas, YAML anchors and complex view syntax require native validation",
                 "Same-stem Markdown, Base and Canvas precedence is unverified; ambiguity is retained",
+                "Freshness ages only pages with a volatility property or ledger-linked claims",
             ],
         },
         **categories,
@@ -2454,6 +2508,25 @@ def render_markdown(report: dict[str, Any]) -> str:
             lambda item: (
                 f"- {_code(item['path'])}:{item['line']}: {_code(item['field'])}: "
                 f"{_code(item['value'])}; proposal: {_code(item['canonical'])}"
+            ),
+        ),
+        (
+            "Stale Pages",
+            "stale_pages",
+            lambda item: (
+                f"- {_code(item['path'])}:{item['line']}: updated {item['age_days']} days ago, "
+                f"over the {item['threshold_days']}-day {_code(item['volatility'])} window"
+                if item["reason"] == "updated-age" else
+                f"- {_code(item['path'])}:{item['line']}: claim {_code(item['claim_id'])} cites "
+                f"source {_code(item['source_id'])} past its refresh date {item['refresh_due']}"
+            ),
+        ),
+        (
+            "Invalid Volatility",
+            "invalid_volatility",
+            lambda item: (
+                f"- {_code(item['path'])}:{item['line']}: {_code(item['target'])} "
+                f"is not one of {', '.join(_code(level) for level in _VOLATILITY_DAYS)}"
             ),
         ),
         (
