@@ -16,10 +16,16 @@ See [docs/nvk-port-plan.md](docs/nvk-port-plan.md).
   auto|pdftotext|docling|ollama|ai` probes each page and routes it to
   `pdftotext`, Docling, a local Ollama vision model, a consent-required
   host-model step or an `ocr-needed` stub. All tools are optional.
+  A corrupt PDF degrades to a stub instead of aborting the batch. Docling runs
+  only with prefetched models unless `--allow-model-download` is passed. A
+  consented host-model read is saved as a create-only `.raw/conversations/`
+  note.
 - `wiki-lint` rules, report-only: footnote integrity, backlinks, ambiguous slug
   links, unresolved sources and claims, missing sources, coverage gaps, tag
   near-duplicates, legacy aliases and stale pages. `lint --fail-on` sets an exit
   gate.
+  Slug matching is Unicode-aware. `volatility` (hot 30, warm 180, cold 365 days)
+  is documented.
 - `wiki-query` `--list`, `--resume` and `--tag`, an injection guard and a
   one-search budget.
 - `save` raw mode: on request, store a conversation or artifact verbatim as a
