@@ -53,11 +53,41 @@ Capture maturity is adapter-dependent:
   ingesting the resulting create-only `.raw/captured/` path. Do not build a
   canonical claim whose only locator is an outside-vault path.
 - URL capture requires an available network/fetch adapter and explicit consent.
-- PDFs, images, audio, video, OCR, and transcripts require a host capability or
-  configured adapter. If unavailable, preserve the locator and report the
-  unsupported extraction; do not pretend the media was read.
+- PDFs use the core's page router (see PDF sources). Images, audio, video,
+  OCR, and transcripts require a host capability or configured adapter. If
+  unavailable, preserve the locator and report the unsupported extraction; do
+  not pretend the media was read.
 - Store extracted text or metadata only when actually produced. Do not claim a
   binary was copied when the transaction contains only text.
+
+## PDF sources
+
+Extract a staged PDF through the reviewed capture, not by reading it yourself.
+Pin `--operation-id` and `--generated-at` so the dry run and the apply build
+the same plan. Review each item's `extraction`, then apply:
+
+```bash
+python3 "$CORE" capture apply inbox/paper.pdf --vault /path/to/vault \
+  --pdf-engine auto --operation-id "$OPERATION_ID" --generated-at "$GENERATED_AT"
+python3 "$CORE" capture apply inbox/paper.pdf --vault /path/to/vault \
+  --pdf-engine auto --operation-id "$OPERATION_ID" --generated-at "$GENERATED_AT" \
+  --approved-plan-sha256 "$APPROVAL_SHA256" --apply
+```
+
+The router classifies every page. Simple pages go to pdftotext. Table,
+figure, multi-column, and scanned pages go to Docling page-range runs; without
+Docling, scanned and figure pages go to a loopback-only Ollama vision model
+(`--ollama-model` or `CLAUDE_OBSIDIAN_PDF_VISION_MODEL`). Every tool is
+optional and never installed for the user; a missing tool degrades to
+pdftotext, then pypdf, then an `ocr-needed` stub, and `install_hints` says
+what to install. `--pdf-engine pdftotext|docling|ollama|ai` forces one engine.
+
+Ingest the created `.raw/captured/<sha>-extract-<hash>.md` as the source text;
+its frontmatter records the PDF hash and page-to-tool map. Tell the user every
+`flags` entry, such as missing figures or tables. A `host-model-read` pending
+step sends page content to the host's model provider: run it only after
+explicit consent, and only for the listed pages. Never invent text for a page
+left `ocr-needed`.
 
 External source payloads added under `.raw/` must use transaction mode `create`.
 Never replace or edit an existing raw payload. A changed remote source receives a

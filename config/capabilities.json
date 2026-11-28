@@ -449,6 +449,7 @@
       "tier": "core",
       "implementation_paths": [
         "skills/wiki-ingest/SKILL.md",
+        "claude_obsidian/pdf_extract.py",
         "scripts/detect-transport.sh",
         "scripts/wiki-mode.py"
       ],

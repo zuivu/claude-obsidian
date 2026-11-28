@@ -22,8 +22,11 @@ its provider under that tool's own policy.
   required; it does not include operation identifiers, paths, or note content.
 - Filesystem capture copies bytes content-addressably and never removes the
   visible inbox source.
-- Image, PDF, and EPUB support is metadata-only in core. URL, YouTube, OCR,
-  transcription, and semantic extraction do not execute in core.
+- Image and EPUB support is metadata-only in core. PDF text extraction runs
+  only on `capture --pdf-engine`, through optional local tools and a
+  loopback-only Ollama model; a host-model read of PDF pages is a
+  consent-required plan step. URL, YouTube, OCR, transcription, and semantic
+  extraction do not otherwise execute in core.
 - Lint, migration dry runs, capture plans, contract checks, and artifact audits
   are read-only.
 
