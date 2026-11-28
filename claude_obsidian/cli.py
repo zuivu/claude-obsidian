@@ -9,7 +9,7 @@ import os
 import subprocess
 import sys
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Sequence
 
 from . import __version__
@@ -34,6 +34,12 @@ from .ledgers import LedgerValidationError, migration_bundle, strict_json_loads
 from .lint_engine import lint_vault, render_markdown
 from .mode_config import validate_mode_folders
 from .package_validation import validate_package
+from .pdf_extract import (
+    ENGINES as PDF_ENGINES,
+    PdfExtractError,
+    extract_pdf,
+    render_capture,
+)
 from .paths import (
     VaultSelection,
     VaultSelectionError,
@@ -429,6 +435,56 @@ def _capture_inputs(
     return root, config, budget, sources
 
 
+def _plan_pdf_extractions(
+    root: Path, config: CaptureConfig, plans: list[dict[str, Any]], args: argparse.Namespace
+) -> list[dict[str, Any]]:
+    """Attach a create-only extracted-text capture to each PDF plan item."""
+
+    writes: list[dict[str, Any]] = []
+    if args.pdf_engine is None:
+        return writes
+    for item in plans:
+        if item["metadata"]["kind"] != "pdf":
+            continue
+        try:
+            result = extract_pdf(
+                root / item["source"],
+                engine=args.pdf_engine,
+                vision_model=args.ollama_model,
+            )
+        except PdfExtractError as exc:
+            raise CaptureValidationError(exc.code, str(exc)) from exc
+        content = render_capture(
+            result,
+            source_sha256=item["source_identity"],
+            source_path=item["stored_path"],
+            title=PurePosixPath(item["source"]).stem,
+        ).encode("utf-8")
+        digest = sha256_bytes(content)
+        relative = PurePosixPath(
+            config.raw_store, "captured", f"{item['source_identity']}-extract-{digest[:16]}.md"
+        ).as_posix()
+        target = root / relative
+        if target.is_file() and sha256_bytes(target.read_bytes()) != digest:
+            raise CaptureConflict(
+                "IMMUTABLE_SOURCE_CONFLICT",
+                f"content-addressed extraction has unexpected bytes: {relative}",
+            )
+        exists = target.is_file()
+        item["extraction"] = {
+            **{key: value for key, value in result.items() if key != "markdown"},
+            "stored_path": relative,
+            "sha256": digest,
+            "size_bytes": len(content),
+            "would_change": not exists,
+        }
+        if not exists:
+            writes.append(
+                {"path": relative, "mode": "create", "content": content.decode("utf-8")}
+            )
+    return writes
+
+
 def command_capture_adapters(args: argparse.Namespace) -> int:
     _emit(load_adapter_manifest())
     return 0
@@ -437,6 +493,7 @@ def command_capture_adapters(args: argparse.Namespace) -> int:
 def command_capture_plan(args: argparse.Namespace) -> int:
     root, config, budget, sources = _capture_inputs(args)
     plans = plan_filesystem_batch(root, sources, config=config, budget=budget)
+    extraction_writes = _plan_pdf_extractions(root, config, plans, args)
     _emit(
         {
             "schema": "claude-obsidian.capture-plan.v1",
@@ -445,6 +502,7 @@ def command_capture_plan(args: argparse.Namespace) -> int:
             "summary": {
                 "items": len(plans),
                 "would_change": sum(bool(item["would_change"]) for item in plans),
+                "extractions_would_change": len(extraction_writes),
             },
         }
     )
@@ -470,6 +528,9 @@ def command_capture_apply(args: argparse.Namespace) -> int:
                 "sha256": item["source_identity"],
             }
         )
+    for write in _plan_pdf_extractions(root, config, plans, args):
+        expected_hashes[write["path"]] = None
+        writes.append(write)
     operation = {
         "schema": "claude-obsidian.transaction.v1",
         "operation_id": _operation_id("capture", timestamp, args.operation_id),
@@ -506,6 +567,7 @@ def command_capture_apply(args: argparse.Namespace) -> int:
             "changed": bool(item["would_change"]),
             "skip_reason": item["skip_reason"],
             "metadata": item["metadata"],
+            **({"extraction": item["extraction"]} if "extraction" in item else {}),
         }
         for item in plans
     ]
@@ -799,6 +861,18 @@ def _add_capture_budget_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--max-items", type=int, default=100)
     parser.add_argument("--max-total-bytes", type=int, default=256 * 1024 * 1024)
     parser.add_argument("--max-file-bytes", type=int, default=64 * 1024 * 1024)
+
+
+def _add_pdf_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--pdf-engine",
+        choices=PDF_ENGINES,
+        help="Extract PDF text with the local page router (auto) or one forced engine",
+    )
+    parser.add_argument(
+        "--ollama-model",
+        help="Local Ollama vision model for scanned or figure pages",
+    )
 
 
 def _add_capture_queue_arguments(parser: argparse.ArgumentParser) -> None:
@@ -1168,6 +1242,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_vault_argument(capture_plan)
     _add_capture_budget_arguments(capture_plan)
+    _add_pdf_arguments(capture_plan)
     capture_plan.add_argument("sources", nargs="*")
     capture_plan.set_defaults(handler=command_capture_plan)
     capture_apply = capture_commands.add_parser(
@@ -1175,6 +1250,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_vault_argument(capture_apply)
     _add_capture_budget_arguments(capture_apply)
+    _add_pdf_arguments(capture_apply)
     capture_apply.add_argument(
         "--apply", action="store_true", help="Perform copies; default is dry-run"
     )

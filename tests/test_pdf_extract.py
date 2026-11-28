@@ -365,5 +365,37 @@ class RealPdfTests(unittest.TestCase):
         self.assertIn("Router fixture sentence", result["markdown"])
 
 
+class CaptureIntegrationTests(unittest.TestCase):
+    def test_capture_apply_stores_extraction_as_reviewed_raw_capture(self):
+        fake = Fake(self, [PROSE, ""], images={2: 1}, tools=POPPLER)
+        vault = Path(self.enterContext(tempfile.TemporaryDirectory())) / "vault"
+        for folder in (".obsidian", "wiki", ".raw", "inbox"):
+            (vault / folder).mkdir(parents=True)
+        vault = vault.resolve()
+        shutil.copyfile(fake.pdf, vault / "inbox/doc.pdf")
+        env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+        common = [sys.executable, str(ROOT / "scripts/claude-obsidian.py"), "capture", "apply",
+                  "--vault", str(vault), "--operation-id", "capture-pdf-test",
+                  "--generated-at", "2026-07-11T12:00:00Z", "--pdf-engine", "auto", "inbox/doc.pdf"]
+        planned = subprocess.run(common, capture_output=True, text=True, env=env, check=False)
+        self.assertEqual(planned.returncode, 0, planned.stderr)
+        plan = json.loads(planned.stdout)
+        self.assertFalse((vault / ".raw/captured").exists(), "dry run writes nothing")
+        extraction = plan["items"][0]["extraction"]
+        self.assertEqual(extraction["page_tools"], {"1": "pdftotext", "2": "ocr-needed"})
+        self.assertEqual(extraction["pending_steps"][0]["pages"], [2])
+        applied = subprocess.run([*common, "--approved-plan-sha256", plan["approved_plan_sha256"], "--apply"],
+                                 capture_output=True, text=True, env=env, check=False)
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        changed = json.loads(applied.stdout)["transaction"]["changed_paths"]
+        text_path = extraction["stored_path"]
+        self.assertEqual(sorted(changed), sorted([plan["items"][0]["stored_path"], text_path]))
+        stored = (vault / text_path).read_text()
+        self.assertIn('  - "1: pdftotext"\n  - "2: ocr-needed"\n', stored)
+        self.assertIn(f'source: "{plan["items"][0]["stored_path"]}"', stored)
+        again = subprocess.run(common, capture_output=True, text=True, env=env, check=False)
+        self.assertEqual(json.loads(again.stdout)["status"], "noop", "identical extraction is not recaptured")
+
+
 if __name__ == "__main__":
     unittest.main()
