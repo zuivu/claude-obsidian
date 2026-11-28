@@ -62,18 +62,31 @@ host Write/Edit tools or an Obsidian transport.
 
 ## Route operations
 
-Route the user's intent without silently broadening it:
+Route the user's intent without silently broadening it. Check rows top-down;
+the first row whose signals match wins.
 
-| Intent | Skill |
-|---|---|
-| Ingest supplied sources | `wiki-ingest` |
-| Answer from existing vault knowledge | `wiki-query` |
-| Save a specific conversation result | `save` |
-| Research the public web under a budget | `autoresearch` |
-| Check vault health | `wiki-lint` |
-| Draft a cited glossary or consolidate overlapping notes | `wiki-ingest`, with an explicitly reviewed scope |
-| Roll up log entries | `wiki-fold` |
-| Work with a canvas | `canvas` |
+| # | Intent | Signals | Skill |
+|---|---|---|---|
+| 1 | Set up or adopt a vault | set up, scaffold, init, adopt | this skill |
+| 2 | Ingest supplied sources | pasted source, inbox or `.raw/` path, approved URL, "ingest" | `wiki-ingest` |
+| 3 | Keep conversation text verbatim | "save this verbatim", "raw note of this chat" | `save`, raw mode |
+| 4 | Save a specific conversation result | "save this", "file this answer", "keep this insight" | `save` |
+| 5 | Resume recent work | "where was I", "catch me up", "resume" | `wiki-query --resume` |
+| 6 | List matching pages | "list pages about", "what notes cover" | `wiki-query --list` |
+| 7 | Answer from existing vault knowledge | question naming the wiki as evidence | `wiki-query` |
+| 8 | Research the public web under a budget | research, deep dive, investigate | `autoresearch` |
+| 9 | Check vault health | lint, health check, dead links, orphans | `wiki-lint` |
+| 10 | Draft a cited glossary or consolidate overlapping notes | glossary, merge, consolidate | `wiki-ingest`, with an explicitly reviewed scope |
+| 11 | Roll up log entries | fold, roll up the log | `wiki-fold` |
+| 12 | Work with a canvas | canvas, board | `canvas` |
+
+When one row clearly matches, name the chosen skill and proceed. When the
+request fits two or more rows about equally, or only weakly fits one, do not
+guess. Show a numbered menu of the two or three closest rows, each with its
+skill and whether it reads or writes the vault, and wait for the user's
+choice. "Add this to the wiki" (save or ingest) and "look into X" (query or
+research) are typical cases. An ordinary question that does not name the vault
+routes nowhere; answer it normally.
 
 Query is read-only. Persistence from a query must be an explicit, separately
 scoped Save operation. Never capture a transcript or update the hot cache merely

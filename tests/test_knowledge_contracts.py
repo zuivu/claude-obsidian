@@ -193,6 +193,22 @@ class KnowledgeContractTests(unittest.TestCase):
         self.assertIn("run one bounded search", skill)
         self.assertIn("never drop the filter silently", skill)
 
+    def test_wiki_router_is_prioritized_and_asks_when_ambiguous(self) -> None:
+        skill = (ROOT / "skills/wiki/SKILL.md").read_text(encoding="utf-8")
+        section = skill.split("## Route operations", 1)[1].split("\n## ", 1)[0]
+        rows = re.findall(r"(?m)^\| (\d+) \|.*\| ([^|]+) \|$", section)
+        self.assertGreaterEqual(len(rows), 8)
+        self.assertEqual(list(range(1, len(rows) + 1)), [int(n) for n, _ in rows])
+        skills = {path.name for path in (ROOT / "skills").iterdir()}
+        for _, target in rows:
+            named = re.findall(r"`([a-z-]+)", target)
+            self.assertTrue(named or target.strip() == "this skill", target)
+            for name in named:
+                self.assertIn(name, skills, target)
+        self.assertIn("first row whose signals match wins", section)
+        self.assertIn("Show a numbered menu", section)
+        self.assertIn("wait for the user's", section)
+
     def test_save_raw_mode_routes_through_a_complete_ingest(self) -> None:
         skill = (ROOT / "skills/save/SKILL.md").read_text(encoding="utf-8")
         self.assertIn("## Raw mode", skill)
