@@ -18,6 +18,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.request
 from dataclasses import dataclass
@@ -34,6 +35,7 @@ TOOL_TIMEOUT = 300.0
 DOCLING_TIMEOUT = 3600.0
 VISION_TIMEOUT = 900.0
 MAX_OLLAMA_RESPONSE = 8 * 1024 * 1024
+MAX_OUTPUT = 64 * 1024 * 1024
 VISION_PROMPT = (
     "Transcribe every piece of text on this PDF page as Markdown, in reading "
     "order. Reproduce tables as Markdown tables and describe each figure in one "
@@ -162,43 +164,54 @@ def runs(pages: Iterable[int]) -> list[tuple[int, int]]:
     return result
 
 
-def _run(argv: list[str], timeout: float = TOOL_TIMEOUT) -> bytes:
+def _run(argv: list[str], timeout: float = TOOL_TIMEOUT, limit: int = MAX_OUTPUT) -> bytes:
+    """Run a tool with stderr discarded and stdout capped at ``limit`` bytes."""
+
     try:
-        completed = subprocess.run(
-            argv,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=timeout,
-            check=False,
+        process = subprocess.Popen(
+            argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise ToolFailure(f"{argv[0]} failed") from exc
-    if completed.returncode != 0:
-        raise ToolFailure(f"{argv[0]} exited {completed.returncode}")
-    return completed.stdout
+    except OSError as exc:
+        raise ToolFailure(f"{argv[0]} could not start") from exc
+    timer = threading.Timer(timeout, process.kill)
+    timer.start()
+    try:
+        output = process.stdout.read(limit + 1)  # type: ignore[union-attr]
+        if len(output) > limit:
+            process.kill()
+        returncode = process.wait()
+    finally:
+        timer.cancel()
+        process.stdout.close()  # type: ignore[union-attr]
+    if len(output) > limit:
+        raise ToolFailure(f"{argv[0]} output exceeds {limit} bytes")
+    if returncode != 0:
+        raise ToolFailure(f"{argv[0]} exited {returncode}")
+    return output
 
 
-def _pdftotext_pages(path: Path) -> list[str]:
-    output = _run(["pdftotext", "-enc", "UTF-8", "-layout", str(path), "-"]).decode(
-        "utf-8", "replace"
-    )
+def _pdftotext_pages(path: Path, limit: int) -> list[str]:
+    output = _run(
+        ["pdftotext", "-enc", "UTF-8", "-layout", str(path), "-"], limit=limit
+    ).decode("utf-8", "replace")
     pages = output.split("\f")
     if pages and not pages[-1].strip():
         pages.pop()
     return pages
 
 
-def _pypdf_pages(path: Path) -> list[str] | None:
+def _pypdf_pages(path: Path, limit: int) -> list[str] | None:
     try:
         pypdf = importlib.import_module("pypdf")
     except ImportError:
         return None
     try:
-        reader = pypdf.PdfReader(str(path))
-        return [page.extract_text() or "" for page in reader.pages]
+        pages = [page.extract_text() or "" for page in pypdf.PdfReader(str(path)).pages]
     except Exception as exc:  # pypdf raises many parser-specific types
         raise ToolFailure("pypdf could not read the PDF") from exc
+    if sum(len(page.encode("utf-8")) for page in pages) > limit:
+        raise ToolFailure(f"pypdf output exceeds {limit} bytes")
+    return pages
 
 
 def _image_counts(path: Path) -> dict[int, int]:
@@ -211,7 +224,7 @@ def _image_counts(path: Path) -> dict[int, int]:
     return counts
 
 
-def _docling_run(path: Path, first: int | None, last: int | None) -> str:
+def _docling_run(path: Path, first: int | None, last: int | None, limit: int) -> str:
     with tempfile.TemporaryDirectory(prefix="co-docling-") as tmp:
         argv = [
             "docling",
@@ -229,6 +242,8 @@ def _docling_run(path: Path, first: int | None, last: int | None) -> str:
         produced = Path(tmp) / f"{path.stem}.md"
         if not produced.is_file():
             raise ToolFailure("docling produced no Markdown output")
+        if produced.stat().st_size > limit:
+            raise ToolFailure(f"docling output exceeds {limit} bytes")
         return produced.read_text(encoding="utf-8", errors="replace")
 
 
@@ -335,13 +350,15 @@ def extract_pdf(
     engine: str = "auto",
     vision: Vision | None = None,
     vision_model: str | None = None,
+    max_bytes: int = MAX_OUTPUT,
 ) -> dict:
     """Extract a PDF page by page and return text, page->tool map, and plan steps.
 
     ``vision`` overrides the Ollama client (tests inject a fake). Otherwise a
     model from ``vision_model`` or the environment enables the local Ollama
     step. Host-model reads are never executed; they are returned as
-    consent-required pending steps.
+    consent-required pending steps. Each tool's text output is capped at
+    ``max_bytes``; an oversized output counts as that tool failing.
     """
 
     if engine not in ENGINES:
@@ -371,9 +388,9 @@ def extract_pdf(
         if engine == "ollama" and vision is None:
             raise PdfExtractError("PDF_TOOL_MISSING", f"no vision model configured; {HINTS['ollama']}")
 
-    text_tool, text_pages = _text_layer(source, has["pdftotext"], engine, flags, hints)
+    text_tool, text_pages = _text_layer(source, has["pdftotext"], engine, max_bytes, flags, hints)
     if text_tool is None:
-        return _whole_document(source, engine, has["docling"], flags, hints)
+        return _whole_document(source, engine, has["docling"], max_bytes, flags, hints)
 
     images: dict[int, int] | None = None
     try:
@@ -400,7 +417,7 @@ def extract_pdf(
     for first, last in runs(page for page, tool in assignment.items() if tool == "docling"):
         try:
             whole = first == 1 and last == len(probes)
-            text = _docling_run(source, None if whole else first, None if whole else last)
+            text = _docling_run(source, None if whole else first, None if whole else last, max_bytes)
         except ToolFailure as exc:
             if engine == "docling":
                 raise PdfExtractError("PDF_TOOL_FAILED", str(exc)) from exc
@@ -452,13 +469,13 @@ def extract_pdf(
 
 
 def _text_layer(
-    source: Path, has_pdftotext: bool, engine: str, flags: list[str], hints: list[str]
+    source: Path, has_pdftotext: bool, engine: str, limit: int, flags: list[str], hints: list[str]
 ) -> tuple[TextTool | None, list[str]]:
     """Read the text layer with pdftotext, else pypdf; a tool failure falls through."""
 
     if has_pdftotext:
         try:
-            return "pdftotext", _pdftotext_pages(source)
+            return "pdftotext", _pdftotext_pages(source, limit)
         except ToolFailure as exc:
             if engine == "pdftotext":
                 raise PdfExtractError("PDF_TOOL_FAILED", str(exc)) from exc
@@ -466,7 +483,7 @@ def _text_layer(
     else:
         _hint(hints, "poppler")
     try:
-        pages = _pypdf_pages(source)
+        pages = _pypdf_pages(source, limit)
     except ToolFailure:
         flags.append("pypdf-failed")
         return None, []
@@ -478,13 +495,13 @@ def _text_layer(
 
 
 def _whole_document(
-    source: Path, engine: str, has_docling: bool, flags: list[str], hints: list[str]
+    source: Path, engine: str, has_docling: bool, limit: int, flags: list[str], hints: list[str]
 ) -> dict:
     """No text layer tool: one Docling run over everything, or a stub."""
 
     if engine in ("auto", "docling") and has_docling:
         try:
-            text = _docling_run(source, None, None)
+            text = _docling_run(source, None, None, limit)
         except ToolFailure as exc:
             if engine == "docling":
                 raise PdfExtractError("PDF_TOOL_FAILED", str(exc)) from exc

@@ -438,7 +438,11 @@ def _capture_inputs(
 
 
 def _plan_pdf_extractions(
-    root: Path, config: CaptureConfig, plans: list[dict[str, Any]], args: argparse.Namespace
+    root: Path,
+    config: CaptureConfig,
+    budget: CaptureBudget,
+    plans: list[dict[str, Any]],
+    args: argparse.Namespace,
 ) -> list[dict[str, Any]]:
     """Attach a create-only extracted-text capture to each PDF plan item."""
 
@@ -453,6 +457,7 @@ def _plan_pdf_extractions(
                 root / item["source"],
                 engine=args.pdf_engine,
                 vision_model=args.ollama_model,
+                max_bytes=budget.max_file_bytes,
             )
         except PdfExtractError as exc:
             raise CaptureValidationError(exc.code, str(exc)) from exc
@@ -495,7 +500,7 @@ def command_capture_adapters(args: argparse.Namespace) -> int:
 def command_capture_plan(args: argparse.Namespace) -> int:
     root, config, budget, sources = _capture_inputs(args)
     plans = plan_filesystem_batch(root, sources, config=config, budget=budget)
-    extraction_writes = _plan_pdf_extractions(root, config, plans, args)
+    extraction_writes = _plan_pdf_extractions(root, config, budget, plans, args)
     _emit(
         {
             "schema": "claude-obsidian.capture-plan.v1",
@@ -530,7 +535,7 @@ def command_capture_apply(args: argparse.Namespace) -> int:
                 "sha256": item["source_identity"],
             }
         )
-    for write in _plan_pdf_extractions(root, config, plans, args):
+    for write in _plan_pdf_extractions(root, config, budget, plans, args):
         expected_hashes[write["path"]] = None
         writes.append(write)
     operation = {

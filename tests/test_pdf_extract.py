@@ -273,6 +273,16 @@ class ExtractionTests(unittest.TestCase):
         self.assertEqual((result["status"], result["pending_steps"]), ("complete", []))
         self.assertIn("image-info-unavailable", result["flags"])
 
+    def test_text_layer_output_is_bounded(self):
+        fake = Fake(self, [PROSE, PROSE], tools=POPPLER)
+        module = types.ModuleType("pypdf")
+        module.PdfReader = lambda path: types.SimpleNamespace(
+            pages=[types.SimpleNamespace(extract_text=lambda: PROSE)] * 2)
+        with unittest.mock.patch.dict(sys.modules, {"pypdf": module}):
+            result = extract_pdf(fake.pdf, max_bytes=len(PROSE))
+        self.assertEqual(result["status"], "ocr-needed")
+        self.assertEqual(result["flags"][:2], ["pdftotext-failed", "pypdf-failed"])
+
     def test_forced_engine_failure_is_a_typed_error(self):
         fake = Fake(self, [PROSE], tools=POPPLER, fail={"pdftotext": ""})
         with self.assertRaises(PdfExtractError) as caught:
@@ -466,6 +476,13 @@ class CaptureIntegrationTests(unittest.TestCase):
         self.assertIn("pdftotext-failed", bad["flags"])
         applied = self.apply(vault, sources, plan)
         self.assertEqual(applied.returncode, 0, applied.stderr)
+
+    def test_extraction_respects_the_capture_file_budget(self):
+        fake = Fake(self, [PROSE, PROSE], tools=POPPLER)
+        vault = self.vault(fake, "doc.pdf")
+        planned = self.capture(vault, ["inbox/doc.pdf"], "--max-file-bytes", str(len(PROSE)))
+        self.assertEqual(planned.returncode, 0, planned.stderr)
+        self.assertIn("pdftotext-failed", json.loads(planned.stdout)["items"][0]["extraction"]["flags"])
 
     def test_failing_tool_stderr_never_reaches_the_raw_file(self):
         fake = Fake(self, [PROSE, TABLE], tools=(*POPPLER, "docling"), fail={"docling": ""})
