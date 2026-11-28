@@ -224,9 +224,12 @@ python3 scripts/claude-obsidian.py capture apply --vault <vault> \
   --approved-plan-sha256 <reviewed-sha256> --apply
 ```
 
-Then invoke the host's `wiki-ingest` skill. Image, PDF, and EPUB semantic
-extraction is not built into the core; those formats currently receive bounded
-metadata unless a separately configured adapter is explicitly approved.
+Then invoke the host's `wiki-ingest` skill. Image and EPUB semantic extraction
+is not built into the core; those formats receive bounded metadata unless a
+separately configured adapter is explicitly approved. For PDFs, pass
+`--pdf-engine auto` to `capture plan` and `capture apply` to extract text per
+page with whichever of `pdftotext`, Docling and a local Ollama vision model
+(`--ollama-model` or `CLAUDE_OBSIDIAN_PDF_VISION_MODEL`) are installed.
 
 ## Upgrade and rollback
 

@@ -1,6 +1,6 @@
 # Unified wiki skill set: nvk/llm-wiki port plan
 
-Status: in progress. Branch `nvk-port`.
+Status: Phase 1 done, Phase 2 next. Branch `nvk-port`.
 
 Goal: one wiki skill set. Features from [nvk/llm-wiki](https://github.com/nvk/llm-wiki) (MIT, (c) 2026 nvk) are folded into the existing claude-obsidian skills and rebuilt on its write engine. No second plugin, no second vault layout.
 
@@ -28,13 +28,14 @@ Goal: one wiki skill set. Features from [nvk/llm-wiki](https://github.com/nvk/ll
 
 ### Phase 1, easy
 
-- [ ] PDF router in `wiki-ingest` (`claude_obsidian/pdf_extract.py`)
-- [ ] `wiki-lint` rules, report-only: C4 backlinks and ambiguous wikilinks, C4b/C18 provenance, C5 tag near-duplicates, C6 coverage, C13 alias table, C14/C15 freshness, `--fail-on`
-- [ ] `wiki-query` additions: `--list`, `--resume`, tag filter, prompt-injection guard, bounded search budget
-- [ ] `save` raw mode (replaces nvk `ll`)
-- [ ] `wiki` router: priority intent table and low-confidence numbered menu
-- [ ] Tests: defect fixture per lint rule, static byte budgets for skill text
-- [ ] Docs: README, AGENTS.md, CHANGELOG, ATTRIBUTION, skill references
+- [x] PDF router in `wiki-ingest` (`claude_obsidian/pdf_extract.py`)
+- [x] `wiki-lint` rules, report-only: C4 backlinks and ambiguous wikilinks, C4b/C18 provenance, C5 tag near-duplicates, C6 coverage, C13 alias table, C14/C15 freshness, `--fail-on`
+- [x] `wiki-query` additions: `--list`, `--resume`, tag filter, prompt-injection guard, bounded search budget
+- [x] `save` raw mode (replaces nvk `ll`)
+- [x] `wiki` router: priority intent table and low-confidence numbered menu
+- [x] Tests: defect fixture per lint rule
+- [ ] Static byte budgets for skill text (not started; skill sizes are 7 to 11 KB)
+- [x] Docs: README, install and compound guides, CHANGELOG, ATTRIBUTION (AGENTS.md needed no change, skill count is still 15)
 
 ### Phase 2, medium
 

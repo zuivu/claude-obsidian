@@ -7,6 +7,30 @@ implementation record for older releases.
 
 ## [Unreleased]
 
+Fork additions ported from [nvk/llm-wiki](https://github.com/nvk/llm-wiki) (MIT).
+See [docs/nvk-port-plan.md](docs/nvk-port-plan.md).
+
+### Added
+
+- PDF text extraction router. `capture plan|apply --pdf-engine
+  auto|pdftotext|docling|ollama|ai` probes each page and routes it to
+  `pdftotext`, Docling, a local Ollama vision model, a consent-required
+  host-model step or an `ocr-needed` stub. All tools are optional.
+- `wiki-lint` rules, report-only: footnote integrity, backlinks, ambiguous slug
+  links, unresolved sources and claims, missing sources, coverage gaps, tag
+  near-duplicates, legacy aliases and stale pages. `lint --fail-on` sets an exit
+  gate.
+- `wiki-query` `--list`, `--resume` and `--tag`, an injection guard and a
+  one-search budget.
+- `save` raw mode: on request, store a conversation or artifact verbatim as a
+  create-only `.raw/` source plus a digest page.
+- `wiki` router intent table with a numbered menu for ambiguous requests.
+
+### Changed
+
+- `lint` counts only critical and warning findings in `issues_found` and
+  `--strict`. Suggestions are reported but do not fail.
+
 ## [3.0.1] - 2026-10-21
 
 Restores the Claude plugin name `claude-obsidian`, so commands are

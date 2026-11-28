@@ -145,7 +145,7 @@ Talk to it in plain words, or call any skill by name with `/claude-obsidian:<ski
 | `wiki-ingest` | Turns captured sources into linked pages with their sources recorded |
 | `wiki-query` | Answers from what is already in the vault, read-only |
 | `save` | Keeps one answer or insight as a note, only when you ask |
-| `wiki-lint` | Finds dead links, orphan pages, missing metadata and empty sections |
+| `wiki-lint` | Finds dead links, orphan pages, missing metadata and empty sections, plus footnote, source, tag, coverage and freshness issues |
 
 </details>
 
@@ -249,7 +249,8 @@ The idea follows [Andrej Karpathy's LLM Wiki pattern](https://gist.github.com/ka
 |---|---|
 | Local files | Captured and kept as content-addressed copies |
 | Images | Metadata, hash, size and dimensions when available |
-| PDF and EPUB | Metadata, hash and size; no built-in text extraction yet |
+| PDF | Text extraction per page when you pass `capture --pdf-engine`: `pdftotext` for simple pages, Docling for complex or scanned ones, then a local Ollama vision model, then a consent step for host-model reading, then an `ocr-needed` stub. Each tool is optional and never installed for you |
+| EPUB | Metadata, hash and size; no built-in text extraction yet |
 | Web pages and YouTube | Prepared as a plan you approve; fetching needs a separate runner that enforces it |
 | OCR | Needs an external tool you configure |
 | Search (BM25) | Local and deterministic |
@@ -269,8 +270,8 @@ From a clone of this repo, the same core is available as a portable command line
 | `doctor --vault PATH` | Shows which vault is selected and whether it is ready |
 | `init PATH` | Plans, then creates, a new vault |
 | `adopt PATH` | Plans, then adopts, an existing Obsidian vault |
-| `lint --vault PATH` | Runs the health check |
-| `capture plan` / `capture apply` | Checks, then keeps, copies of local sources |
+| `lint --vault PATH` | Runs the health check. `--fail-on critical\|warning\|suggestion` sets the exit gate |
+| `capture plan` / `capture apply` | Checks, then keeps, copies of local sources. `--pdf-engine` also extracts PDF text |
 | `transaction recover --vault PATH` | Restores the vault after an interrupted write |
 | `bench --queries FILE --vault PATH` | Measures search quality on your own questions |
 

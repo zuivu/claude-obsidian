@@ -159,8 +159,9 @@ Hosts without hooks use the same core workflows.
 
 Filesystem byte capture is the only internally implemented adapter. It performs
 a full read-only preflight, then the CLI applies all new content-addressed raw
-copies as one binary-capable transaction. Image, PDF, and EPUB format metadata
-is local; semantic extraction is not built in. URL, YouTube, and OCR actions are
+copies as one binary-capable transaction. Image and EPUB format metadata
+is local; semantic extraction is not built in. PDF text extraction is optional
+and per page (`capture --pdf-engine`). URL, YouTube, and OCR actions are
 inert consent plans for a separately configured runner.
 
 ## Maintenance and recovery
