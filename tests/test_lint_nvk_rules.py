@@ -268,6 +268,19 @@ class DefectFixtureTests(unittest.TestCase):
             _lint(FIXTURES / "tag-near-duplicate")["tag_near_duplicates"],
         )
 
+    def test_plural_folding_is_conservative(self) -> None:
+        # Fold a lowercase plural `s` after a stem of 4+ characters that does
+        # not end in s, u or i, or after an all-caps acronym. Short stems and
+        # -ss/-us/-is words are usually distinct words, not plurals.
+        folded = [("paper", "papers"), ("agent", "agents"), ("api", "APIs"), ("llm", "LLMs")]
+        distinct = [("new", "news"), ("bu", "bus"), ("clas", "class"),
+                    ("corpu", "corpus"), ("thesi", "thesis")]
+        tags = tuple(tag for pair in folded + distinct for tag in pair)
+        files = {"wiki/Tagged.md": _note("Tagged", tags=tags)} | _indexed("Tagged")
+        with _TempVault("clean", files) as vault:
+            groups = [entry["tags"] for entry in _lint(vault)["tag_near_duplicates"]]
+        self.assertEqual(sorted(sorted(pair) for pair in folded), sorted(map(sorted, groups)))
+
     def test_legacy_type_alias_proposes_the_canonical_value(self) -> None:
         self.assertEqual(
             [{"path": "wiki/Old.md", "line": 2, "field": "type",

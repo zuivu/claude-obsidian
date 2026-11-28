@@ -1580,9 +1580,19 @@ def _date_value(value: Any) -> date | None:
 
 
 def _tag_key(tag: str) -> str:
-    """Fold case, separators, and one plural `s`, so `LLMs` meets `llm`."""
-    key = re.sub(r"[\s_-]+", "", tag.casefold().lstrip("#"))
-    return key[:-1] if len(key) > 3 and key.endswith("s") and not key.endswith("ss") else key
+    """Fold case, separators, and one plural `s`, so `LLMs` meets `llm`.
+
+    Only an acronym plural or a stem of 4+ characters not ending in s, u or i
+    folds, so `news` stays apart from `new` and `thesis` from `thesi`.
+    """
+    raw = re.sub(r"[\s_-]+", "", tag.lstrip("#"))
+    key, stem = raw.casefold(), raw[:-1]
+    if raw.endswith("s") and (
+        (len(stem) >= 2 and stem.isupper())
+        or (len(stem) >= 4 and not stem.casefold().endswith(("s", "u", "i")))
+    ):
+        return key[:-1]
+    return key
 
 
 def _slugify(value: str) -> str:
