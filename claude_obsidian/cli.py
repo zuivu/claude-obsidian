@@ -31,7 +31,7 @@ from .extensions import dragonscale_bundle
 from .gates import evaluate_release_gates
 from .hook_adapter import emit_session_start, emit_stop_status, force_utf8_stdio
 from .ledgers import LedgerValidationError, migration_bundle, strict_json_loads
-from .lint_engine import lint_vault, render_markdown
+from .lint_engine import SEVERITIES, fails_on, lint_vault, render_markdown
 from .mode_config import validate_mode_folders
 from .package_validation import validate_package
 from .paths import (
@@ -305,7 +305,9 @@ def command_lint(args: argparse.Namespace) -> int:
         sys.stdout.write(render_markdown(report))
     else:
         _emit(report)
-    return 1 if args.strict and report["summary"]["issues_found"] else 0
+    if args.strict and report["summary"]["issues_found"]:
+        return 1
+    return 1 if args.fail_on and fails_on(report, args.fail_on) else 0
 
 
 def command_contracts(args: argparse.Namespace) -> int:
@@ -1109,7 +1111,12 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     lint.add_argument(
-        "--strict", action="store_true", help="Exit 1 when findings exist"
+        "--strict", action="store_true",
+        help="Exit 1 when critical or warning findings exist"
+    )
+    lint.add_argument(
+        "--fail-on", choices=SEVERITIES,
+        help="Exit 1 when a finding at or above this severity exists",
     )
     lint.set_defaults(handler=command_lint)
 

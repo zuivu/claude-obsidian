@@ -64,7 +64,7 @@ class LintEngineTests(unittest.TestCase):
 
     def test_report_schema_and_all_required_categories(self) -> None:
         self.assertEqual(1, self.report["version"])
-        self.assertEqual("1.2.0", self.report["engine_version"])
+        self.assertEqual("1.3.0", self.report["engine_version"])
         self.assertEqual(8, self.report["summary"]["pages_scanned"])
         self.assertEqual(18, self.report["summary"]["links_scanned"])
         for category in (

@@ -71,8 +71,28 @@ from claude_obsidian.markdown_links import (
 from claude_obsidian.paths import is_name_surrogate
 
 REPORT_VERSION = 1
-ENGINE_VERSION = "1.2.0"
+ENGINE_VERSION = "1.3.0"
 REQUIRED_FRONTMATTER_FIELDS = ("title", "type", "status", "created", "updated", "tags")
+
+# Most severe first. `issues_found` and `--strict` count critical and warning
+# findings; suggestions are advisory and fail only `--fail-on suggestion`.
+SEVERITIES = ("critical", "warning", "suggestion")
+# Critical categories are exactly the ones that block a Git checkpoint.
+CATEGORY_SEVERITY: dict[str, str] = {
+    "dead_links": "critical",
+    "ambiguous_targets": "critical",
+    "missing_frontmatter": "critical",
+    "stale_index_entries": "critical",
+    "read_errors": "critical",
+    "configuration_errors": "critical",
+    "provenance_errors": "critical",
+    "duplicate_basenames": "warning",
+    "orphans": "warning",
+    "empty_sections": "warning",
+    "hidden_target_links": "warning",
+    "unsupported_fragments": "warning",
+    "invalid_frontmatter": "warning",
+}
 
 # Obsidian resolves extensionless wikilinks to its note-like file types. Keep
 # this list deliberately narrow: arbitrary attachments are normally linked
@@ -1901,7 +1921,10 @@ def lint_vault(
         "invalid_frontmatter": invalid_frontmatter,
     }
     category_counts = {name: len(entries) for name, entries in categories.items()}
-    issues_found = sum(category_counts.values())
+    severity_counts = dict.fromkeys(SEVERITIES, 0)
+    for name, count in category_counts.items():
+        severity_counts[CATEGORY_SEVERITY[name]] += count
+    issues_found = severity_counts["critical"] + severity_counts["warning"]
     if not wiki_pages and markdown_files_outside_scope:
         coverage = "no-pages-in-scope"
     elif markdown_files_outside_scope or markdown_files_excluded or read_errors:
@@ -1929,6 +1952,8 @@ def lint_vault(
             "pdf_fragments_syntax_checked": pdf_fragments_syntax_checked,
             "unsupported_frontmatter_values": len(unsupported_frontmatter_values),
             "category_counts": category_counts,
+            "severity_counts": severity_counts,
+            "category_severity": dict(CATEGORY_SEVERITY),
         },
         "scope": {
             "page_root": wiki_prefix,
@@ -1989,6 +2014,10 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"- Links scanned: {summary.get('links_scanned', 0)}",
         f"- Excluded paths: {summary.get('excluded_paths', 0)}",
         f"- Issues found: {summary.get('issues_found', 0)}",
+        "- Findings by severity: " + ", ".join(
+            f"{level} {summary.get('severity_counts', {}).get(level, 0)}"
+            for level in SEVERITIES
+        ),
         f"- Allowlisted dangling links: {summary.get('allowlisted_dangling_links', 0)}",
     ]
     scope = report.get("scope")
@@ -2128,6 +2157,13 @@ def render_markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def fails_on(report: Mapping[str, Any], level: str) -> bool:
+    """Report whether any finding is at or above ``level`` severity."""
+
+    counts = report["summary"]["severity_counts"]
+    return any(counts[severity] for severity in SEVERITIES[: SEVERITIES.index(level) + 1])
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Lint an Obsidian wiki without modifying it"
@@ -2145,6 +2181,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--as-of",
         help="ISO YYYY-MM-DD provenance freshness date (default: current UTC date)",
     )
+    parser.add_argument(
+        "--fail-on",
+        choices=SEVERITIES,
+        help="exit 1 when a finding at or above this severity exists",
+    )
     args = parser.parse_args(argv)
     try:
         report = lint_vault(args.root, as_of=args.as_of)
@@ -2156,7 +2197,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         json.dump(report, sys.stdout, indent=2, sort_keys=True, ensure_ascii=False)
         sys.stdout.write("\n")
-    return 0
+    return 1 if args.fail_on and fails_on(report, args.fail_on) else 0
 
 
 if __name__ == "__main__":
