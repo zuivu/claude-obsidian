@@ -279,6 +279,10 @@ Run `python3 scripts/claude-obsidian.py --help`, or add `--help` to any command,
 
 </details>
 
+## Tutorial
+
+New here? [docs/tutorial.md](docs/tutorial.md) walks through setup with an existing vault, the first hour, migrating legacy notes, daily and weekly workflows, recovery and troubleshooting.
+
 ## Roadmap
 
 This fork adds ideas from [nvk/llm-wiki](https://github.com/nvk/llm-wiki) on top of claude-obsidian. Done so far: the PDF extraction router, new lint rules, `wiki-query` modes, `save` raw mode and the `wiki` router menu. Still to build:
