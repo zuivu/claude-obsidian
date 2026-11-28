@@ -47,6 +47,9 @@ Capture maturity is adapter-dependent:
 
 - Pasted text and host-readable files already under the selected vault's
   `inbox/` or `.raw/` can be read locally.
+- Pasted text that must persist verbatim, including a `save` raw-mode
+  handoff, becomes a create-only `.raw/conversations/YYYY-MM-DD-<slug>.md`
+  payload inside the ingest bundle.
 - A supplied local path outside the selected vault is not durable provenance.
   Ask the user to place it in `inbox/` (or supply the text), then preview and
   apply the core's reviewed `capture plan` / `capture apply` workflow before

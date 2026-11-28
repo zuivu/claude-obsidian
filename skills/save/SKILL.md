@@ -1,6 +1,6 @@
 ---
 name: save
-description: "Save a user-selected answer, decision, insight, or session summary into an Obsidian vault as one reviewed transaction. Use only when the user explicitly asks to preserve specific conversation content, not when they supply a file or URL to ingest. Triggers: /save, save this, save that answer, file this conversation, save this analysis, keep this insight, preserve this chat result."
+description: "Save a user-selected answer, decision, insight, or session summary into an Obsidian vault as one reviewed transaction. Use only when the user explicitly asks to preserve specific conversation content, not when they supply a file or URL to ingest. Triggers: /save, save this, save that answer, file this conversation, save this analysis, keep this insight, preserve this chat result, save this verbatim as a raw note."
 ---
 
 # Save selected conversation knowledge
@@ -52,6 +52,27 @@ selected vault's `wiki/` directory.
 
 If the material has no durable value or is already represented, report that and
 offer a no-op. Honor the user's choice if they still want it saved.
+
+## Raw mode
+
+Use raw mode only when the user explicitly asks to keep a conversation excerpt
+or artifact verbatim as a raw note or digest. Never choose it automatically or
+because a session is ending. A Save bundle cannot write `.raw/`, so raw mode
+hands the selected text to [wiki-ingest](../wiki-ingest/SKILL.md) as pasted
+source material. That skill builds one `operation_type: ingest` bundle that
+couples:
+
+- the selected text, verbatim apart from redactions, as a create-only payload
+  at `.raw/conversations/YYYY-MM-DD-<slug>.md`, never replacing a file;
+- a source-ledger record with origin kind `file` for that path, its SHA-256,
+  content kind `conversation`, authority `unknown`, and review status
+  `unreviewed`;
+- the digest page, its catalog entry, a log entry, and the hot cache, under
+  the same workflow gate as any ingest.
+
+Redact secrets and credentials as `[REDACTED:<kind>]` before drafting, and
+list each redaction in the preview. Claims drawn from the conversation stay
+`provisional` or `unsupported`.
 
 ## Preserve evidence honestly
 
