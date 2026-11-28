@@ -67,6 +67,8 @@ DEFECT_FIXTURES = {
     "unresolved-claim": "unresolved_claims",
     "missing-sources": "missing_sources",
     "coverage-gap": "coverage_gaps",
+    "tag-near-duplicate": "tag_near_duplicates",
+    "legacy-alias": "legacy_aliases",
 }
 
 DEAD_LINK = {"wiki/index.md": (FIXTURES / "clean/wiki/index.md").read_text(encoding="utf-8") + "- [[Gone]]\n"}
@@ -200,6 +202,27 @@ class DefectFixtureTests(unittest.TestCase):
         index = (FIXTURES / "coverage-gap/wiki/index.md").read_text(encoding="utf-8") + "- [[Reading]]\n"
         with _TempVault("coverage-gap", {"wiki/Reading.md": note, "wiki/index.md": index}) as vault:
             self.assertEqual(set(), _nonzero(_lint(vault)))
+
+
+    def test_tag_near_duplicates_fold_case_separators_and_plural(self) -> None:
+        self.assertEqual(
+            [
+                {"tags": ["llm", "LLMs"], "canonical": "llm", "paths": ["wiki/Three.md"]},
+                {
+                    "tags": ["machine-learning", "Machine_Learning"],
+                    "canonical": "machine-learning",
+                    "paths": ["wiki/Two.md"],
+                },
+            ],
+            _lint(FIXTURES / "tag-near-duplicate")["tag_near_duplicates"],
+        )
+
+    def test_legacy_type_alias_proposes_the_canonical_value(self) -> None:
+        self.assertEqual(
+            [{"path": "wiki/Old.md", "line": 2, "field": "type",
+              "value": "research", "canonical": "concept"}],
+            _lint(FIXTURES / "legacy-alias")["legacy_aliases"],
+        )
 
 
 if __name__ == "__main__":

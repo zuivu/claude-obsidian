@@ -102,6 +102,8 @@ CATEGORY_SEVERITY: dict[str, str] = {
     "unresolved_claims": "warning",  # C4b
     "missing_sources": "suggestion",  # C18
     "coverage_gaps": "suggestion",  # C6
+    "tag_near_duplicates": "warning",  # C5
+    "legacy_aliases": "warning",  # C13
 }
 
 # Synthesized page types expected to cite evidence (nvk C18). A `session` page
@@ -1563,6 +1565,12 @@ def _page_type(page: _Page) -> str | None:
     return LEGACY_TYPE_ALIASES.get(value, value) if isinstance(value, str) else None
 
 
+def _tag_key(tag: str) -> str:
+    """Fold case, separators, and one plural `s`, so `LLMs` meets `llm`."""
+    key = re.sub(r"[\s_-]+", "", tag.casefold().lstrip("#"))
+    return key[:-1] if len(key) > 3 and key.endswith("s") and not key.endswith("ss") else key
+
+
 def _slugify(value: str) -> str:
     value = re.sub(r"\s+", "-", value.casefold().replace("_", "-"))
     return re.sub(r"-+", "-", re.sub(r"[^a-z0-9-]", "", value)).strip("-")
@@ -2071,6 +2079,8 @@ def lint_vault(
     unresolved_claims: list[dict[str, Any]] = []
     missing_sources: list[dict[str, Any]] = []
     cited_sources: set[str] = set()
+    legacy_aliases: list[dict[str, Any]] = []
+    tag_pages: dict[str, set[str]] = {}
     for page in wiki_pages:
         values = page.frontmatter.values
         for link in _property_links(page, "sources"):
@@ -2125,6 +2135,15 @@ def lint_vault(
         if (page_types[page.path] in _SOURCED_TYPES
                 and not _string_values(values.get("sources")) and not claim_ids):
             missing_sources.append({"path": page.path, "type": page_types[page.path]})
+        # nvk C13 alias table: the fork's only real rename is a `type` value.
+        legacy = values.get("type")
+        if isinstance(legacy, str) and legacy in LEGACY_TYPE_ALIASES:
+            legacy_aliases.append({
+                "path": page.path, "line": page.frontmatter.value_lines["type"],
+                "field": "type", "value": legacy, "canonical": LEGACY_TYPE_ALIASES[legacy],
+            })
+        for tag in _string_values(values.get("tags")):
+            tag_pages.setdefault(tag, set()).add(page.path)
     coverage_gaps = [
         {"path": page.path}
         for page in wiki_pages
@@ -2132,6 +2151,24 @@ def lint_vault(
         and page.path not in cited_sources
         and not any(page_types.get(source) in _CITING_TYPES for source in incoming[page.path])
     ]
+    tag_variants: dict[str, list[str]] = {}
+    for tag in sorted(tag_pages, key=_path_sort_key):
+        tag_variants.setdefault(_tag_key(tag), []).append(tag)
+    tag_near_duplicates = []
+    for variants in tag_variants.values():
+        if len(variants) < 2:
+            continue
+        canonical = min(variants, key=lambda tag: (-len(tag_pages[tag]), _path_sort_key(tag)))
+        tag_near_duplicates.append({
+            "tags": variants,
+            "canonical": canonical,
+            "paths": sorted(
+                {path for tag in variants if tag != canonical for path in tag_pages[tag]},
+                key=_path_sort_key,
+            ),
+        })
+    tag_near_duplicates.sort(key=lambda entry: _path_sort_key(entry["tags"][0]))
+    legacy_aliases.sort(key=_entry_sort_key)
     unresolved_sources.sort(key=_entry_sort_key)
     unresolved_claims.sort(key=_entry_sort_key)
     missing_sources.sort(key=_entry_sort_key)
@@ -2167,6 +2204,8 @@ def lint_vault(
         "unresolved_claims": unresolved_claims,
         "missing_sources": missing_sources,
         "coverage_gaps": coverage_gaps,
+        "tag_near_duplicates": tag_near_duplicates,
+        "legacy_aliases": legacy_aliases,
     }
     category_counts = {name: len(entries) for name, entries in categories.items()}
     severity_counts = dict.fromkeys(SEVERITIES, 0)
@@ -2400,6 +2439,22 @@ def render_markdown(report: dict[str, Any]) -> str:
             "Coverage Gaps",
             "coverage_gaps",
             lambda item: f"- {_code(item['path'])}: source page is not cited by any synthesized page",
+        ),
+        (
+            "Tag Near-Duplicates",
+            "tag_near_duplicates",
+            lambda item: (
+                f"- {', '.join(_code(tag) for tag in item['tags'])}; proposal: use "
+                f"{_code(item['canonical'])} in {', '.join(_code(path) for path in item['paths'])}"
+            ),
+        ),
+        (
+            "Legacy Aliases",
+            "legacy_aliases",
+            lambda item: (
+                f"- {_code(item['path'])}:{item['line']}: {_code(item['field'])}: "
+                f"{_code(item['value'])}; proposal: {_code(item['canonical'])}"
+            ),
         ),
         (
             "Stale Index Entries",
