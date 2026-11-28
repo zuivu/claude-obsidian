@@ -195,7 +195,7 @@ def _pypdf_pages(path: Path) -> list[str] | None:
         reader = pypdf.PdfReader(str(path))
         return [page.extract_text() or "" for page in reader.pages]
     except Exception as exc:  # pypdf raises many parser-specific types
-        raise PdfExtractError("PDF_UNREADABLE", f"pypdf could not read the PDF: {exc}") from exc
+        raise ToolFailure("pypdf could not read the PDF") from exc
 
 
 def _image_counts(path: Path) -> dict[int, int]:
@@ -356,20 +356,6 @@ def extract_pdf(
         vision = ollama_vision(model)
     can_vision = vision is not None and has["pdftoppm"]
 
-    text_tool: TextTool | None = None
-    if has["pdftotext"]:
-        text_tool = "pdftotext"
-        text_pages = _pdftotext_pages(source)
-    else:
-        _hint(hints, "poppler")
-        pypdf_pages = _pypdf_pages(source)
-        if pypdf_pages is not None:
-            text_tool = "pypdf"
-            text_pages = pypdf_pages
-            flags.append("pypdf-text-only")
-        else:
-            _hint(hints, "pypdf")
-
     forced_requirements = {
         "pdftotext": ("pdftotext", "poppler"),
         "docling": ("docling", "docling"),
@@ -382,13 +368,16 @@ def extract_pdf(
         if engine == "ollama" and vision is None:
             raise PdfExtractError("PDF_TOOL_MISSING", f"no vision model configured; {HINTS['ollama']}")
 
+    text_tool, text_pages = _text_layer(source, has["pdftotext"], engine, flags, hints)
     if text_tool is None:
         return _whole_document(source, engine, has["docling"], flags, hints)
 
     images: dict[int, int] | None = None
-    if has["pdfimages"]:
-        images = _image_counts(source)
-    else:
+    try:
+        images = _image_counts(source) if has["pdfimages"] else None
+    except ToolFailure:
+        pass
+    if images is None:
         flags.append("image-info-unavailable")
     probes = [
         probe_page(index, text, None if images is None else images.get(index, 0))
@@ -457,6 +446,32 @@ def extract_pdf(
         flags=flags,
         hints=hints,
     )
+
+
+def _text_layer(
+    source: Path, has_pdftotext: bool, engine: str, flags: list[str], hints: list[str]
+) -> tuple[TextTool | None, list[str]]:
+    """Read the text layer with pdftotext, else pypdf; a tool failure falls through."""
+
+    if has_pdftotext:
+        try:
+            return "pdftotext", _pdftotext_pages(source)
+        except ToolFailure as exc:
+            if engine == "pdftotext":
+                raise PdfExtractError("PDF_TOOL_FAILED", str(exc)) from exc
+            flags.append("pdftotext-failed")
+    else:
+        _hint(hints, "poppler")
+    try:
+        pages = _pypdf_pages(source)
+    except ToolFailure:
+        flags.append("pypdf-failed")
+        return None, []
+    if pages is None:
+        _hint(hints, "pypdf")
+        return None, []
+    flags.append("pypdf-text-only")
+    return "pypdf", pages
 
 
 def _whole_document(

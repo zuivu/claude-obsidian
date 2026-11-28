@@ -239,6 +239,38 @@ class ExtractionTests(unittest.TestCase):
         self.assertIn("pypdf-text-only", result["flags"])
         self.assertIn(pdf_extract.HINTS["poppler"], result["install_hints"])
 
+    def test_failing_text_layer_falls_back_to_pypdf_then_stub(self):
+        fake = Fake(self, [PROSE], tools=POPPLER, fail={"pdftotext": ""})
+        stub = extract_pdf(fake.pdf)
+        self.assertEqual((stub["status"], stub["page_tools"]), ("ocr-needed", {"all": "ocr-needed"}))
+        self.assertIn("pdftotext-failed", stub["flags"])
+        module = types.ModuleType("pypdf")
+        module.PdfReader = lambda path: types.SimpleNamespace(
+            pages=[types.SimpleNamespace(extract_text=lambda: PROSE)])
+        with unittest.mock.patch.dict(sys.modules, {"pypdf": module}):
+            self.assertEqual(extract_pdf(fake.pdf)["page_tools"], {"1": "pypdf"})
+
+        def unreadable(path):
+            raise ValueError("encrypted")
+
+        module.PdfReader = unreadable
+        with unittest.mock.patch.dict(sys.modules, {"pypdf": module}):
+            result = extract_pdf(fake.pdf)
+        self.assertEqual(result["status"], "ocr-needed")
+        self.assertEqual(result["flags"][:2], ["pdftotext-failed", "pypdf-failed"])
+
+    def test_failing_image_probe_degrades_to_unknown_images(self):
+        fake = Fake(self, [PROSE], tools=POPPLER, fail={"pdfimages": ""})
+        result = extract_pdf(fake.pdf)
+        self.assertEqual(result["page_tools"], {"1": "pdftotext"})
+        self.assertIn("image-info-unavailable", result["flags"])
+
+    def test_forced_engine_failure_is_a_typed_error(self):
+        fake = Fake(self, [PROSE], tools=POPPLER, fail={"pdftotext": ""})
+        with self.assertRaises(PdfExtractError) as caught:
+            extract_pdf(fake.pdf, engine="pdftotext")
+        self.assertEqual(caught.exception.code, "PDF_TOOL_FAILED")
+
     def test_no_text_tool_writes_stub(self):
         fake = Fake(self, [], tools=())
         result = extract_pdf(fake.pdf)
@@ -414,6 +446,18 @@ class CaptureIntegrationTests(unittest.TestCase):
         self.assertIn(f'source: "{plan["items"][0]["stored_path"]}"', stored)
         again = self.capture(vault, ["inbox/doc.pdf"])
         self.assertEqual(json.loads(again.stdout)["status"], "noop", "identical extraction is not recaptured")
+
+    def test_one_unreadable_pdf_does_not_abort_the_batch(self):
+        fake = Fake(self, [PROSE], tools=POPPLER, fail={"pdftotext": "bad.pdf"})
+        vault = self.vault(fake, "good.pdf")
+        (vault / "inbox/bad.pdf").write_bytes(b"%PDF-1.4\ncorrupt\n")
+        sources = ["inbox/good.pdf", "inbox/bad.pdf"]
+        plan = self.plan(vault, sources)
+        good, bad = (item["extraction"] for item in plan["items"])
+        self.assertEqual((good["status"], bad["status"]), ("complete", "ocr-needed"))
+        self.assertIn("pdftotext-failed", bad["flags"])
+        applied = self.apply(vault, sources, plan)
+        self.assertEqual(applied.returncode, 0, applied.stderr)
 
     def test_failing_tool_stderr_never_reaches_the_raw_file(self):
         fake = Fake(self, [PROSE, TABLE], tools=(*POPPLER, "docling"), fail={"docling": ""})
