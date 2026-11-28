@@ -59,3 +59,43 @@ Adding a skill or CLI command touches `config/capabilities.json`, the hardcoded 
 ## Attribution
 
 Ported algorithms and text carry the nvk MIT notice in `ATTRIBUTION.md`. The `--retardmax` flag name is not adopted.
+
+## Not yet implemented
+
+Everything below is planned or deliberately left out. Check this list before assuming a feature exists.
+
+### Planned, in order
+
+| Phase | Item | Notes |
+|---|---|---|
+| 2 | `refresh` | Create-only raw revision with `supersedes:`. Web re-fetch needs consent. `verified` is set by a human only. |
+| 2 | Librarian scoring | Deterministic staleness and quality scores, reported to `.vault-meta/` or `wiki/meta/`. Lint freshness then uses `verified`. |
+| 2 | `autoresearch` upgrades | Credibility rubric, progress score and stop rules, gap scoring, thesis mode, resumable event log in `.vault-meta/`. Open decision: a `thesis` page type, or `question` pages tagged `thesis`. |
+| 2 | Privacy scanner | Secrets, tokens, private keys, home paths, personal emails and transcript markers. Reports category, path and line only. Reusable before any egress. |
+| 3 | Inventory and datasets | Flat notes plus Obsidian Bases views. |
+| 3 | `output` | A `wiki-query` save mode. Home for outputs is undecided (`wiki/outputs/` or a comparison page). |
+| 3 | `handoff` export | Renamed from nvk `checkpoint`. Writes a distilled document into a repo's `docs/knowledge/` with its own consent gate, the privacy scanner, a 20% retention floor and a dry-run default. |
+| later | Static byte budgets | A test that caps skill text size. Skills are 7 to 11 KB today. |
+| later | `verified` in freshness | Lint uses `updated` until `refresh` lands. |
+
+### Deferred
+
+- Ideas pipeline (capture, shape, promote). Needs inventory first. nvk's `project` step moves files, so it needs a redesign.
+- Bulk collection adapters. Git repos and CSV first (no egress). MediaWiki and Wayback need the network.
+- Local vision model as a measured default for PDFs. The Ollama path is untested against a real server, and no model is hardcoded.
+
+### Not planned
+
+- `retract`. The write engine has no delete.
+- nvk's session capture, feedback candidates, hub and topic registry, `archive`, `project`, per-folder `_index.md`, dual links, and the `output/` folder layout. They conflict with the fork's single-vault, transaction-first design.
+- `plan` and `assess`. Any LLM can draft plans, and `assess` overlaps `autoresearch`.
+- Pi and DS4 launchers, live benchmark harness, promptfoo router evals.
+
+### Known gaps and unverified
+
+- Docling's `--page-range` flag and whether its OCR backend can download models when given `--artifacts-path` are unverified. Docling is not installed on the dev machine.
+- The Ollama vision call has never run against a real server.
+- EPUB text extraction does not exist. PDF text extraction is opt-in per capture.
+- Claude Desktop chat and Cowork are unverified. The skills need the local CLI and a vault folder.
+- `examples/sample-vault` has 3 `missing_sources` lint suggestions.
+- Forced `--pdf-engine` (not `auto`) that fails on one PDF aborts the batch.

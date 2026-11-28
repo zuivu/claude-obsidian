@@ -279,6 +279,16 @@ Run `python3 scripts/claude-obsidian.py --help`, or add `--help` to any command,
 
 </details>
 
+## Roadmap
+
+This fork adds ideas from [nvk/llm-wiki](https://github.com/nvk/llm-wiki) on top of claude-obsidian. Done so far: the PDF extraction router, new lint rules, `wiki-query` modes, `save` raw mode and the `wiki` router menu. Still to build:
+
+- **Phase 2:** `refresh`, librarian scoring, `autoresearch` upgrades (credibility rubric, thesis mode, resumable runs), a privacy scanner.
+- **Phase 3:** inventory and datasets, `output`, `handoff` export.
+- **Deferred or not planned:** ideas pipeline, bulk collection adapters, `retract`, session capture.
+
+The full list, with notes and known gaps, is in [docs/nvk-port-plan.md](docs/nvk-port-plan.md#not-yet-implemented).
+
 ## FAQ
 
 <details>
