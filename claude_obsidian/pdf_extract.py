@@ -164,15 +164,15 @@ def _run(argv: list[str], timeout: float = TOOL_TIMEOUT) -> bytes:
         completed = subprocess.run(
             argv,
             stdin=subprocess.DEVNULL,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             timeout=timeout,
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise ToolFailure(f"{argv[0]} failed: {exc}") from exc
+        raise ToolFailure(f"{argv[0]} failed") from exc
     if completed.returncode != 0:
-        detail = completed.stderr.decode("utf-8", "replace").strip()[-400:]
-        raise ToolFailure(f"{argv[0]} exited {completed.returncode}: {detail}")
+        raise ToolFailure(f"{argv[0]} exited {completed.returncode}")
     return completed.stdout
 
 
@@ -366,7 +366,7 @@ def extract_pdf(
         if pypdf_pages is not None:
             text_tool = "pypdf"
             text_pages = pypdf_pages
-            flags.append("pypdf text layer only: figures/tables may be missing")
+            flags.append("pypdf-text-only")
         else:
             _hint(hints, "pypdf")
 
@@ -389,7 +389,7 @@ def extract_pdf(
     if has["pdfimages"]:
         images = _image_counts(source)
     else:
-        flags.append("pdfimages unavailable: figure pages cannot be detected")
+        flags.append("image-info-unavailable")
     probes = [
         probe_page(index, text, None if images is None else images.get(index, 0))
         for index, text in enumerate(text_pages, start=1)
@@ -412,28 +412,31 @@ def extract_pdf(
         except ToolFailure as exc:
             if engine == "docling":
                 raise PdfExtractError("PDF_TOOL_FAILED", str(exc)) from exc
-            flags.append(f"docling failed on pages {first}-{last}: {exc}")
+            flags.append(f"docling-failed: pages {_ranges(range(first, last + 1))}")
             assignment.update(
                 route(probes[first - 1 : last], text_tool=text_tool, docling=False, vision=can_vision)
             )
             continue
         segments.append(_Segment(first, last, "docling", text))
 
+    vision_failed = []
     for page in sorted(page for page, tool in assignment.items() if tool == "ollama"):
         try:
             text = vision(_render_page(source, page))  # type: ignore[misc]
         except ToolFailure as exc:
             if engine == "ollama":
                 raise PdfExtractError("PDF_TOOL_FAILED", str(exc)) from exc
-            flags.append(f"ollama failed on page {page}: {exc}")
+            vision_failed.append(page)
             assignment[page] = "host-read"
             continue
         segments.append(_Segment(page, page, "ollama", text))
+    if vision_failed:
+        flags.append(f"ollama-failed: pages {_ranges(vision_failed)}")
 
     if engine == "auto":
         degraded = [p for p, kind in classes.items() if kind == "complex" and assignment[p] == text_tool]
         if degraded:
-            flags.append(f"figures/tables may be missing on pages {_ranges(degraded)}")
+            flags.append(f"figures-tables-may-be-missing: pages {_ranges(degraded)}")
 
     for page, tool in assignment.items():
         if tool == text_tool and (text_pages[page - 1].strip() or classes[page] != "scanned"):
@@ -467,7 +470,7 @@ def _whole_document(
         except ToolFailure as exc:
             if engine == "docling":
                 raise PdfExtractError("PDF_TOOL_FAILED", str(exc)) from exc
-            flags.append(f"docling failed: {exc}")
+            flags.append("docling-failed")
         else:
             return _result(engine=engine, page_count=None, classes={},
                            segments=[_Segment(0, 0, "docling", text)], unread=[],
