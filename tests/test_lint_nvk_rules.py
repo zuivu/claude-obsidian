@@ -225,6 +225,20 @@ class DefectFixtureTests(unittest.TestCase):
             [(item["target"], item["reason"]) for item in report["unresolved_sources"]],
         )
 
+    def test_source_text_naming_an_existing_raw_file_resolves(self) -> None:
+        page = (FIXTURES / "clean/wiki/concepts/Topic.md").read_text(encoding="utf-8")
+        page = page.replace(
+            '  - "[[Paper]]"\n',
+            '  - "[[Paper]]"\n  - .raw/captured/x.md\n  - .raw/captured/missing.md\n',
+        )
+        files = {"wiki/concepts/Topic.md": page, ".raw/captured/x.md": "raw payload\n"}
+        with _TempVault("clean", files) as vault:
+            report = _lint(vault)
+        self.assertEqual(
+            [(".raw/captured/missing.md", "not-found")],
+            [(item["target"], item["reason"]) for item in report["unresolved_sources"]],
+        )
+
     def test_claim_ids_resolve_against_the_claim_ledger(self) -> None:
         self.assertEqual(
             "claim-ledger-missing",

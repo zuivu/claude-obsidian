@@ -2130,8 +2130,14 @@ def lint_vault(
                 "path": page.path, "line": link.line, "target": link.target,
                 "syntax": link.syntax,
             }
+            source_path = source_paths.get(link.source)
             if candidates:
                 entry.update(reason="ambiguous", candidates=[c.path for c in candidates])
+            elif (_confined_hidden_target(vault_root, link, canonical_wiki_prefix,
+                                          source_path, resolution_scope)
+                  or (not _supports_hidden_checks() and _hidden_target_queries(
+                      link, canonical_wiki_prefix, source_path, resolution_scope))):
+                continue  # an unindexed `.raw/` payload exists, or cannot be checked here
             else:
                 slug = _link_slug(link)
                 matches = sorted(
