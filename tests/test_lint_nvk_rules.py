@@ -312,6 +312,12 @@ class DefectFixtureTests(unittest.TestCase):
         )
         self.assertEqual([], lint_engine.lint_vault(vault, as_of="2026-01-31")["stale_pages"])
 
+    def test_volatility_windows_are_documented(self) -> None:
+        for relative in ("skills/wiki/references/frontmatter.md", "skills/wiki-lint/SKILL.md"):
+            text = " ".join((ROOT / relative).read_text(encoding="utf-8").split())
+            for level, days in lint_engine._VOLATILITY_DAYS.items():
+                self.assertIn(f"`{level}` {days} days", text, relative)
+
     def test_claim_ages_by_its_supporting_source_refresh_date(self) -> None:
         locator = "https://example.org/paper"
         source_id = stable_source_id("url", locator, None)

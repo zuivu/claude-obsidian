@@ -99,3 +99,7 @@ risk: low
    or a numeric `year` property. Preserve existing user metadata unless its
    correction is explicitly requested. See [Obsidian Tags](https://obsidian.md/help/tags),
    checked 2026-10-17.
+10. `volatility` is optional and says how fast a page goes out of date.
+    `wiki-lint` reports a page stale once its `updated` date is older than the
+    window: `hot` 30 days, `warm` 180 days, `cold` 365 days. Any other value is
+    reported as invalid. Omit it on a page that does not age by date.
