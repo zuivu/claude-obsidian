@@ -1586,8 +1586,14 @@ def _tag_key(tag: str) -> str:
 
 
 def _slugify(value: str) -> str:
-    value = re.sub(r"\s+", "-", value.casefold().replace("_", "-"))
-    return re.sub(r"-+", "-", re.sub(r"[^a-z0-9-]", "", value)).strip("-")
+    """Return a Unicode slug, or "" when only digits remain: too weak to match on."""
+    value = unicodedata.normalize("NFKC", value).casefold().replace("_", "-")
+    value = "".join(
+        character for character in re.sub(r"\s+", "-", value)
+        if character.isalnum() or character == "-" or unicodedata.category(character)[0] == "M"
+    )
+    slug = re.sub(r"-+", "-", value).strip("-")
+    return "" if slug.replace("-", "").isdigit() else slug
 
 
 def _link_slug(link: _Link) -> str:
@@ -1869,7 +1875,7 @@ def lint_vault(
         for name in (stem, *page.frontmatter.aliases):
             if slug := _slugify(name):
                 slug_owners.setdefault(slug, set()).add(page.path)
-                for key in {slug, _DATE_PREFIX_RE.sub("", slug)}:
+                for key in {slug, _slugify(_DATE_PREFIX_RE.sub("", slug))} - {""}:
                     source_slug_owners.setdefault(key, set()).add(page.path)
     slug_ambiguous_links: list[dict[str, Any]] = []
     slug_links_seen: set[tuple[str, str]] = set()

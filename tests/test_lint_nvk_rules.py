@@ -81,6 +81,20 @@ ORPHAN = {"wiki/Loose.md": (
 )}
 
 
+def _note(title: str, page_type: str = "session", tags: tuple[str, ...] = ("note",),
+          body: str = "Session notes.") -> str:
+    tag_lines = "".join(f"  - {tag}\n" for tag in tags)
+    return (
+        f"---\ntype: {page_type}\ntitle: {title}\nstatus: developing\ncreated: 2026-10-01\n"
+        f"updated: 2026-10-01\ntags:\n{tag_lines}---\n\n# {title}\n\n{body}\n"
+    )
+
+
+def _indexed(*names: str) -> dict[str, str]:
+    index = (FIXTURES / "clean/wiki/index.md").read_text(encoding="utf-8")
+    return {"wiki/index.md": index + "".join(f"- [[{name}]]\n" for name in names)}
+
+
 class SeverityGateTests(unittest.TestCase):
     def test_clean_fixture_triggers_no_rule(self) -> None:
         report = _lint(FIXTURES / "clean")
@@ -158,6 +172,35 @@ class DefectFixtureTests(unittest.TestCase):
             ["wiki/Machine Learning.md", "wiki/machine_learning.md"], entries[0]["candidates"]
         )
 
+    def test_slugs_keep_non_latin_letters_and_skip_digit_only_names(self) -> None:
+        names = ("Москва 2020", "Киев 2020", "2020", "(2020)")
+        files = {f"wiki/{name}.md": _note(name) for name in names} | _indexed(*names)
+        with _TempVault("clean", files) as vault:
+            self.assertEqual(set(), _nonzero(_lint(vault)))
+        files = {"wiki/Москва 2020.md": _note("Москва 2020"),
+                 "wiki/москва_2020.md": _note("москва_2020")}
+        with _TempVault("clean", files | _indexed("Москва 2020", "москва_2020")) as vault:
+            entries = _lint(vault)["slug_ambiguous_links"]
+        self.assertEqual(
+            [["wiki/Москва 2020.md", "wiki/москва_2020.md"]],
+            [entry["candidates"] for entry in entries],
+        )
+
+    def test_non_latin_source_text_does_not_slug_match_by_digits(self) -> None:
+        topic = (FIXTURES / "clean/wiki/concepts/Topic.md").read_text(encoding="utf-8")
+        files = {
+            "wiki/concepts/Topic.md": topic.replace(
+                '  - "[[Paper]]"\n', '  - "[[Paper]]"\n  - "[[Доклад 2024]]"\n  - Отчет 2024\n'
+            ),
+            "wiki/sources/Доклад 2024.md": _note("Доклад 2024", "source"),
+        } | _indexed("Доклад 2024")
+        with _TempVault("clean", files) as vault:
+            report = _lint(vault)
+        self.assertEqual(
+            [("Отчет 2024", "not-found", [])],
+            [(item["target"], item["reason"], item["candidates"])
+             for item in report["unresolved_sources"]],
+        )
 
     def test_source_reference_falls_back_to_one_normalized_slug(self) -> None:
         entries = _lint(FIXTURES / "unresolved-source")["unresolved_sources"]
