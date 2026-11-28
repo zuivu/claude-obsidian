@@ -249,7 +249,7 @@ The idea follows [Andrej Karpathy's LLM Wiki pattern](https://gist.github.com/ka
 |---|---|
 | Local files | Captured and kept as content-addressed copies |
 | Images | Metadata, hash, size and dimensions when available |
-| PDF | Text extraction per page when you pass `capture --pdf-engine`: `pdftotext` for simple pages, Docling for complex or scanned ones, then a local Ollama vision model, then a consent step for host-model reading, then an `ocr-needed` stub. Each tool is optional and never installed for you |
+| PDF | Text extraction per page when you pass `capture --pdf-engine`: `pdftotext` for simple pages, Docling for complex or scanned ones, then a local Ollama vision model, then a consent step for host-model reading, then an `ocr-needed` stub. Each tool is optional and never installed for you. Docling runs only from prefetched models (`docling-tools models download`) unless you pass `--allow-model-download`, which lets it download them from Hugging Face |
 | EPUB | Metadata, hash and size; no built-in text extraction yet |
 | Web pages and YouTube | Prepared as a plan you approve; fetching needs a separate runner that enforces it |
 | OCR | Needs an external tool you configure |

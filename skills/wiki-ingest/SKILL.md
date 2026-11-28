@@ -84,6 +84,9 @@ Docling, scanned and figure pages go to a loopback-only Ollama vision model
 optional and never installed for the user; a missing tool degrades to
 pdftotext, then pypdf, then an `ocr-needed` stub, and `install_hints` says
 what to install. `--pdf-engine pdftotext|docling|ollama|ai` forces one engine.
+Docling runs only from prefetched models (`docling-tools models download`);
+`--allow-model-download` lets it fetch them from Hugging Face, which is network
+egress: pass it only with the user's consent.
 
 Ingest the created `.raw/captured/<sha>-extract-<hash>.md` as the source text;
 its frontmatter records the PDF hash and page-to-tool map. Tell the user every

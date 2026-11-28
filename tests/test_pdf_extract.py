@@ -66,7 +66,8 @@ Path(args[-1] + ".png").write_bytes(f"PNG page {page}".encode())
 out = Path(args[args.index("--output") + 1])
 rng = args[args.index("--page-range") + 1] if "--page-range" in args else "all"
 noise = os.urandom(4).hex() if spec.get("docling_random") else ""
-(out / (Path(args[0]).stem + ".md")).write_text(f"DOCLING {rng}{noise}")
+offline = os.environ.get("HF_HUB_OFFLINE")
+(out / (Path(args[0]).stem + ".md")).write_text(f"DOCLING {rng}{noise} offline={offline}")
 """,
 }
 
@@ -94,7 +95,7 @@ def write_shims(bin_dir: Path, names) -> None:
 class Fake:
     """A PDF path plus a PATH holding only the requested tool shims."""
 
-    def __init__(self, test: unittest.TestCase, pages, *, images=None, tools=(), **extra):
+    def __init__(self, test: unittest.TestCase, pages, *, images=None, tools=(), models=True, **extra):
         tmp = Path(test.enterContext(tempfile.TemporaryDirectory()))
         self.pdf = tmp / "doc.pdf"
         self.pdf.write_bytes(b"%PDF-1.4\nfake\n")
@@ -104,10 +105,15 @@ class Fake:
         self.log.touch()
         self.bin = tmp / "bin"
         write_shims(self.bin, tools)
-        self.env = {"PATH": str(self.bin), "FAKE_PDF_SPEC": str(spec), "FAKE_PDF_LOG": str(self.log)}
+        self.models = tmp / "home/.cache/docling/models"
+        if models:
+            self.models.mkdir(parents=True)
+        self.env = {"PATH": str(self.bin), "FAKE_PDF_SPEC": str(spec), "FAKE_PDF_LOG": str(self.log),
+                    "HOME": str(tmp / "home")}
         test.enterContext(unittest.mock.patch.dict(os.environ, self.env))
         test.enterContext(unittest.mock.patch.dict(sys.modules, {"pypdf": None}))
-        os.environ.pop(pdf_extract.VISION_MODEL_ENV, None)
+        for name in (pdf_extract.VISION_MODEL_ENV, pdf_extract.ALLOW_DOWNLOAD_ENV, "DOCLING_ARTIFACTS_PATH"):
+            os.environ.pop(name, None)
 
     def calls(self, tool):
         lines = self.log.read_text().splitlines()
@@ -298,6 +304,28 @@ class ExtractionTests(unittest.TestCase):
         self.assertIn("> [!warning] ocr-needed", result["markdown"])
         for key in ("poppler", "pypdf", "docling"):
             self.assertIn(pdf_extract.HINTS[key], result["install_hints"])
+
+    def test_docling_needs_cached_models_unless_download_is_allowed(self):
+        fake = Fake(self, self.PAGES, images=self.IMAGES, tools=(*POPPLER, "docling"), models=False)
+        result = extract_pdf(fake.pdf)
+        self.assertEqual(fake.calls("docling"), [])
+        self.assertEqual(result["page_tools"]["2"], "pdftotext")
+        self.assertIn(pdf_extract.HINTS["docling-models"], result["install_hints"])
+        self.assertNotIn(pdf_extract.HINTS["docling"], result["install_hints"])
+        with self.assertRaises(PdfExtractError) as caught:
+            extract_pdf(fake.pdf, engine="docling")
+        self.assertEqual(caught.exception.code, "PDF_TOOL_MISSING")
+        allowed = extract_pdf(fake.pdf, allow_model_download=True)
+        self.assertIn("DOCLING 2-5 offline=None", allowed["markdown"])
+        os.environ[pdf_extract.ALLOW_DOWNLOAD_ENV] = "1"
+        self.assertEqual(extract_pdf(fake.pdf)["page_tools"]["2"], "docling")
+
+    def test_cached_docling_models_run_offline_from_the_artifacts_path(self):
+        fake = Fake(self, [PROSE, TABLE], tools=(*POPPLER, "docling"))
+        result = extract_pdf(fake.pdf)
+        call = fake.calls("docling")[0]
+        self.assertEqual(call[call.index("--artifacts-path") + 1], str(fake.models))
+        self.assertIn("DOCLING 2-2 offline=1", result["markdown"])
 
     def test_engine_overrides(self):
         fake = Fake(self, self.PAGES, images=self.IMAGES, tools=(*POPPLER, "docling"))
@@ -497,6 +525,15 @@ class CaptureIntegrationTests(unittest.TestCase):
         self.assertEqual(len(fake.calls("pdftotext")), 1, "the duplicate is not re-extracted")
         applied = self.apply(vault, sources, plan)
         self.assertEqual(applied.returncode, 0, applied.stderr)
+
+    def test_model_download_is_an_explicit_capture_flag(self):
+        fake = Fake(self, [PROSE, TABLE], tools=(*POPPLER, "docling"), models=False)
+        vault = self.vault(fake, "doc.pdf")
+        self.assertEqual(self.plan(vault, ["inbox/doc.pdf"])["items"][0]["extraction"]["page_tools"]["2"],
+                         "pdftotext")
+        allowed = self.capture(vault, ["inbox/doc.pdf"], "--allow-model-download")
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+        self.assertEqual(json.loads(allowed.stdout)["items"][0]["extraction"]["page_tools"]["2"], "docling")
 
     def test_failing_tool_stderr_never_reaches_the_raw_file(self):
         fake = Fake(self, [PROSE, TABLE], tools=(*POPPLER, "docling"), fail={"docling": ""})

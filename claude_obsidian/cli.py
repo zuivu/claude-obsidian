@@ -463,6 +463,7 @@ def _plan_pdf_extractions(
                 engine=args.pdf_engine,
                 vision_model=args.ollama_model,
                 max_bytes=budget.max_file_bytes,
+                allow_model_download=args.allow_model_download,
             )
         except PdfExtractError as exc:
             raise CaptureValidationError(exc.code, str(exc)) from exc
@@ -885,6 +886,11 @@ def _add_pdf_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--ollama-model",
         help="Local Ollama vision model for scanned or figure pages",
+    )
+    parser.add_argument(
+        "--allow-model-download",
+        action="store_true",
+        help="Let Docling download its models from Hugging Face when none are prefetched",
     )
 
 
