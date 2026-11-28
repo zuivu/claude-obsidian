@@ -118,7 +118,7 @@ _SOURCED_TYPES = frozenset({"entity", "concept", "comparison", "question"})
 _CITING_TYPES = _SOURCED_TYPES | {"session"}
 _DATE_PREFIX_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-")
 
-_FOOTNOTE_DEFINITION_RE = re.compile(r"(?m)^\[\^([^\]\s]+)\]:")
+_FOOTNOTE_DEFINITION_RE = re.compile(r"(?m)^(?: {0,3}>[ \t]*)*\[\^([^\]\s]+)\]:")
 _FOOTNOTE_REFERENCE_RE = re.compile(r"\[\^([^\]\s]+)\](?!:)")
 _WIKILINK_SYNTAXES = frozenset({"wikilink", "embed", "property-wikilink"})
 

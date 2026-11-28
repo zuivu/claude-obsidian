@@ -155,6 +155,11 @@ class DefectFixtureTests(unittest.TestCase):
         unused = _lint(FIXTURES / "unused-footnote")["unused_footnotes"]
         self.assertEqual([{"path": "wiki/Note.md", "line": 15, "key": "spare"}], unused)
 
+    def test_footnote_definitions_inside_blockquotes_count(self) -> None:
+        body = "> Quoted.[^q]\n>\n> [^q]: Inside a quote.\n\n> > Nested.[^n]\n> >\n> > [^n]: Two deep.\n"
+        with _TempVault("clean", {"wiki/Quote.md": _note("Quote", body=body)} | _indexed("Quote")) as vault:
+            self.assertEqual(set(), _nonzero(_lint(vault)))
+
     def test_missing_backlink_proposes_the_reverse_related_entry(self) -> None:
         self.assertEqual(
             [{
