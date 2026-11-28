@@ -440,8 +440,9 @@ class RealPdfTests(unittest.TestCase):
         pdf = tmp / "tiny.pdf"
         pdf.write_bytes(tiny_pdf("Router fixture sentence with plenty of plain characters here"))
         self.enterContext(unittest.mock.patch.dict(os.environ, {pdf_extract.VISION_MODEL_ENV: ""}))
+        real_which = shutil.which
         with unittest.mock.patch.object(pdf_extract.shutil, "which",
-                                        lambda name: None if name == "docling" else shutil.which(name)):
+                                        lambda name: None if name == "docling" else real_which(name)):
             result = extract_pdf(pdf)
         self.assertEqual(result["page_tools"], {"1": "pdftotext"})
         self.assertIn("Router fixture sentence", result["markdown"])
