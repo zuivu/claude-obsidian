@@ -125,7 +125,8 @@ class ClassificationTests(unittest.TestCase):
         self.assertEqual(classify(probe_page(1, PROSE, 2)), "complex")
         self.assertEqual(classify(probe_page(1, "p. 3", 1)), "scanned")
         self.assertEqual(classify(probe_page(1, "", 0)), "simple", "blank page is not scanned")
-        self.assertEqual(classify(probe_page(1, "", None)), "scanned", "unknown images fail toward OCR")
+        self.assertEqual(classify(probe_page(1, "", None)), "simple", "blank without image info is not scanned")
+        self.assertEqual(classify(probe_page(1, "p. 3", None)), "scanned", "a stray text layer still fails toward OCR")
 
     def test_probe_counts_and_layout_flags(self):
         probe = probe_page(4, TABLE, 0)
@@ -263,6 +264,13 @@ class ExtractionTests(unittest.TestCase):
         fake = Fake(self, [PROSE], tools=POPPLER, fail={"pdfimages": ""})
         result = extract_pdf(fake.pdf)
         self.assertEqual(result["page_tools"], {"1": "pdftotext"})
+        self.assertIn("image-info-unavailable", result["flags"])
+
+    def test_blank_pages_without_image_info_need_no_consent(self):
+        fake = Fake(self, [PROSE, ""], tools=("pdftotext", "pdftoppm"))
+        result = extract_pdf(fake.pdf)
+        self.assertEqual(result["page_tools"], {"1": "pdftotext", "2": "pdftotext"})
+        self.assertEqual((result["status"], result["pending_steps"]), ("complete", []))
         self.assertIn("image-info-unavailable", result["flags"])
 
     def test_forced_engine_failure_is_a_typed_error(self):

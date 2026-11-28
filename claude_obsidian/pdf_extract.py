@@ -96,8 +96,11 @@ def probe_page(page: int, layout_text: str, images: int | None) -> PageProbe:
 
 def classify(probe: PageProbe) -> str:
     if probe.chars < SCANNED_MAX_CHARS:
-        # A text-free page with no images is blank, not scanned.
-        return "simple" if probe.images == 0 else "scanned"
+        # A text-free page with no known images is blank, not scanned; without
+        # pdfimages the caller records image-info-unavailable instead of
+        # asking for a host-model read of every blank page.
+        blank = probe.images == 0 or (probe.images is None and probe.chars == 0)
+        return "simple" if blank else "scanned"
     if probe.images or probe.tabular or probe.columns:
         return "complex"
     return "simple"
