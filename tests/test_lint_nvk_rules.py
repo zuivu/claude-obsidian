@@ -57,6 +57,14 @@ class _TempVault:
         self._directory.cleanup()
 
 
+# Each defect fixture is a tiny vault that triggers exactly one category.
+DEFECT_FIXTURES = {
+    "undefined-footnote": "undefined_footnotes",
+    "unused-footnote": "unused_footnotes",
+    "missing-backlink": "missing_backlinks",
+    "slug-ambiguous-link": "slug_ambiguous_links",
+}
+
 DEAD_LINK = {"wiki/index.md": (FIXTURES / "clean/wiki/index.md").read_text(encoding="utf-8") + "- [[Gone]]\n"}
 ORPHAN = {"wiki/Loose.md": (
     "---\ntype: session\ntitle: Loose\nstatus: developing\ncreated: 2026-10-01\n"
@@ -102,6 +110,44 @@ class SeverityGateTests(unittest.TestCase):
                 )
                 codes[level] = completed.returncode
         self.assertEqual({"critical": 0, "warning": 1, "suggestion": 1}, codes)
+
+    def test_suggestions_fail_only_the_suggestion_gate(self) -> None:
+        vault = FIXTURES / "unused-footnote"
+        self.assertEqual(0, _lint(vault)["summary"]["issues_found"])
+        self.assertEqual(0, _exit_code(vault, "--fail-on", "warning"))
+        self.assertEqual(1, _exit_code(vault, "--fail-on", "suggestion"))
+
+
+class DefectFixtureTests(unittest.TestCase):
+    def test_each_defect_fixture_triggers_only_its_rule(self) -> None:
+        for fixture, category in DEFECT_FIXTURES.items():
+            with self.subTest(fixture=fixture):
+                report = _lint(FIXTURES / fixture)
+                self.assertEqual({category}, _nonzero(report))
+                lint_engine.render_markdown(report)
+
+    def test_footnotes_ignore_code_and_name_the_key(self) -> None:
+        undefined = _lint(FIXTURES / "undefined-footnote")["undefined_footnotes"]
+        self.assertEqual([{"path": "wiki/Note.md", "line": 13, "key": "missing"}], undefined)
+        unused = _lint(FIXTURES / "unused-footnote")["unused_footnotes"]
+        self.assertEqual([{"path": "wiki/Note.md", "line": 15, "key": "spare"}], unused)
+
+    def test_missing_backlink_proposes_the_reverse_related_entry(self) -> None:
+        self.assertEqual(
+            [{
+                "source": "wiki/Alpha.md", "line": 9, "target": "wiki/Beta.md",
+                "proposal": 'add "[[Alpha]]" to related in wiki/Beta.md',
+            }],
+            _lint(FIXTURES / "missing-backlink")["missing_backlinks"],
+        )
+
+    def test_slug_ambiguity_is_reported_once_per_page_and_slug(self) -> None:
+        entries = _lint(FIXTURES / "slug-ambiguous-link")["slug_ambiguous_links"]
+        self.assertEqual(1, len(entries))
+        self.assertEqual("wiki/index.md", entries[0]["source"])
+        self.assertEqual(
+            ["wiki/Machine Learning.md", "wiki/machine_learning.md"], entries[0]["candidates"]
+        )
 
 
 if __name__ == "__main__":

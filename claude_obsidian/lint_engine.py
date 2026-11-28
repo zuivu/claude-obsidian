@@ -92,7 +92,16 @@ CATEGORY_SEVERITY: dict[str, str] = {
     "hidden_target_links": "warning",
     "unsupported_fragments": "warning",
     "invalid_frontmatter": "warning",
+    # Ported from nvk/llm-wiki lint (MIT); rule ids in comments.
+    "undefined_footnotes": "warning",  # C4
+    "unused_footnotes": "suggestion",  # C4
+    "missing_backlinks": "suggestion",  # C4
+    "slug_ambiguous_links": "suggestion",  # C4
 }
+
+_FOOTNOTE_DEFINITION_RE = re.compile(r"(?m)^\[\^([^\]\s]+)\]:")
+_FOOTNOTE_REFERENCE_RE = re.compile(r"\[\^([^\]\s]+)\](?!:)")
+_WIKILINK_SYNTAXES = frozenset({"wikilink", "embed", "property-wikilink"})
 
 # Obsidian resolves extensionless wikilinks to its note-like file types. Keep
 # this list deliberately narrow: arbitrary attachments are normally linked
@@ -1526,6 +1535,73 @@ def _provenance_errors(root: Path, *, as_of: date) -> list[dict[str, str]]:
     return sorted(errors, key=_entry_sort_key)
 
 
+def _slugify(value: str) -> str:
+    value = re.sub(r"\s+", "-", value.casefold().replace("_", "-"))
+    return re.sub(r"-+", "-", re.sub(r"[^a-z0-9-]", "", value)).strip("-")
+
+
+def _link_slug(link: _Link) -> str:
+    return _slugify(PurePosixPath(link.file_part.replace("\\", "/")).name)
+
+
+def _property_links(page: _Page, key: str) -> list[_Link]:
+    """Return one link per entry of a flat property.
+
+    Wikilink entries keep their target. A plain-text entry becomes a
+    ``property-text`` link whose target is the whole value, so it resolves the
+    same way an unbracketed path or page name would.
+    """
+    value = page.frontmatter.values.get(key)
+    line = page.frontmatter.value_lines.get(key, 1)
+    links: list[_Link] = []
+    for item in value if isinstance(value, list) else [value]:
+        if not isinstance(item, str) or not item.strip():
+            continue
+        matches = list(iter_wikilinks(item))
+        targets = (
+            [_wikilink_target(match.group("body")) for match in matches]
+            if matches else [item.strip()]
+        )
+        for target in targets:
+            if not target:
+                continue
+            file_part, fragment, fragment_kind = _split_fragment(target)
+            links.append(_Link(
+                source=page.path, line=line, target=target, file_part=file_part,
+                fragment=fragment, fragment_kind=fragment_kind,
+                syntax="property-wikilink" if matches else "property-text",
+                markdown_relative=False,
+            ))
+    return links
+
+
+def _footnote_findings(page: _Page) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return (undefined references, unused definitions), code excluded."""
+    body = page.masked[page.frontmatter.end_offset:]
+    newlines = _newline_offsets(page.masked)
+
+    def first_lines(pattern: re.Pattern[str]) -> dict[str, int]:
+        lines: dict[str, int] = {}
+        for match in pattern.finditer(body):
+            lines.setdefault(
+                match.group(1),
+                _line_at(newlines, page.frontmatter.end_offset + match.start()),
+            )
+        return lines
+
+    defined = first_lines(_FOOTNOTE_DEFINITION_RE)
+    referenced = first_lines(_FOOTNOTE_REFERENCE_RE)
+    undefined = [
+        {"path": page.path, "line": line, "key": key}
+        for key, line in referenced.items() if key not in defined
+    ]
+    unused = [
+        {"path": page.path, "line": line, "key": key}
+        for key, line in defined.items() if key not in referenced
+    ]
+    return undefined, unused
+
+
 def _safe_report_text(value: str) -> str:
     output: list[str] = []
     for character in value:
@@ -1718,6 +1794,31 @@ def lint_vault(
     }
     resolver = _Resolver(resolution_targets, canonical_wiki_prefix, source_paths)
     gitignore = GitignoreMatcher(vault_root)
+
+    def resolve(link: _Link) -> list[_Target]:
+        candidates = resolver.resolve(link)
+        if len(candidates) > 1:
+            unignored = [
+                candidate
+                for candidate in candidates
+                if not gitignore.is_ignored(candidate._canonical_path)
+            ]
+            if unignored:
+                candidates = unignored
+        return candidates
+
+    # Page names by normalized slug (stem and aliases), as nvk's C4 resolves
+    # wikilinks. Directory `_index.md` files are navigation, not owners.
+    slug_owners: dict[str, set[str]] = {}
+    for page in wiki_pages:
+        stem = PurePosixPath(page.path).stem
+        if stem.casefold() == "_index":
+            continue
+        for name in (stem, *page.frontmatter.aliases):
+            if slug := _slugify(name):
+                slug_owners.setdefault(slug, set()).add(page.path)
+    slug_ambiguous_links: list[dict[str, Any]] = []
+    slug_links_seen: set[tuple[str, str]] = set()
     incoming: dict[str, set[str]] = {page.path: set() for page in wiki_pages}
     dead_links: list[dict[str, Any]] = []
     ambiguous_targets: list[dict[str, Any]] = []
@@ -1734,15 +1835,7 @@ def lint_vault(
         for link in _parse_links(page):
             links_scanned += 1
             property_links_scanned += link.syntax == "property-wikilink"
-            candidates = resolver.resolve(link)
-            if len(candidates) > 1:
-                unignored = [
-                    candidate
-                    for candidate in candidates
-                    if not gitignore.is_ignored(candidate._canonical_path)
-                ]
-                if unignored:
-                    candidates = unignored
+            candidates = resolve(link)
             if len(candidates) > 1:
                 entry = {
                     "source": link.source,
@@ -1755,6 +1848,16 @@ def lint_vault(
                 if is_index:
                     stale_index_entries.append({**entry, "reason": "ambiguous-target"})
                 continue
+
+            slug = _link_slug(link) if link.syntax in _WIKILINK_SYNTAXES else ""
+            owners = slug_owners.get(slug, set())
+            if len(owners) > 1 and (link.source, slug) not in slug_links_seen:
+                slug_links_seen.add((link.source, slug))
+                slug_ambiguous_links.append({
+                    "source": link.source, "line": link.line, "target": link.target,
+                    "syntax": link.syntax,
+                    "candidates": sorted(owners, key=_path_sort_key),
+                })
 
             if not candidates:
                 source_path = source_paths.get(link.source)
@@ -1870,6 +1973,8 @@ def lint_vault(
     invalid_frontmatter: list[dict[str, Any]] = []
     unsupported_frontmatter_values: list[dict[str, Any]] = []
     empty_sections: list[dict[str, Any]] = []
+    undefined_footnotes: list[dict[str, Any]] = []
+    unused_footnotes: list[dict[str, Any]] = []
     for page in wiki_pages:
         missing = [
             field
@@ -1888,6 +1993,29 @@ def lint_vault(
             invalid_frontmatter.extend(_generated_frontmatter_errors(page))
         unsupported_frontmatter_values.extend(_unsupported_frontmatter_values(page))
         empty_sections.extend(_empty_sections(page))
+        undefined, unused = _footnote_findings(page)
+        undefined_footnotes.extend(undefined)
+        unused_footnotes.extend(unused)
+
+    # nvk C4 wants See Also links bidirectional; this fork's equivalent is the
+    # `related` property. Report the reverse entry the target page lacks.
+    related: dict[str, dict[str, int]] = {}
+    for page in wiki_pages:
+        for link in _property_links(page, "related"):
+            candidates = resolve(link)
+            if len(candidates) == 1 and candidates[0].path in incoming:
+                related.setdefault(page.path, {}).setdefault(candidates[0].path, link.line)
+    missing_backlinks = [
+        {
+            "source": source,
+            "line": line,
+            "target": target,
+            "proposal": f'add "[[{PurePosixPath(source).stem}]]" to related in {target}',
+        }
+        for source, targets in related.items()
+        for target, line in targets.items()
+        if target != source and source not in related.get(target, {})
+    ]
 
     dead_links.sort(key=_entry_sort_key)
     ambiguous_targets.sort(key=_entry_sort_key)
@@ -1904,6 +2032,10 @@ def lint_vault(
     unsupported_fragments.sort(key=_entry_sort_key)
     invalid_frontmatter.sort(key=_entry_sort_key)
     unsupported_frontmatter_values.sort(key=_entry_sort_key)
+    undefined_footnotes.sort(key=_entry_sort_key)
+    unused_footnotes.sort(key=_entry_sort_key)
+    missing_backlinks.sort(key=_entry_sort_key)
+    slug_ambiguous_links.sort(key=_entry_sort_key)
 
     categories: dict[str, list[dict[str, Any]]] = {
         "dead_links": dead_links,
@@ -1919,6 +2051,10 @@ def lint_vault(
         "hidden_target_links": hidden_target_links,
         "unsupported_fragments": unsupported_fragments,
         "invalid_frontmatter": invalid_frontmatter,
+        "undefined_footnotes": undefined_footnotes,
+        "unused_footnotes": unused_footnotes,
+        "missing_backlinks": missing_backlinks,
+        "slug_ambiguous_links": slug_ambiguous_links,
     }
     category_counts = {name: len(entries) for name, entries in categories.items()}
     severity_counts = dict.fromkeys(SEVERITIES, 0)
@@ -2100,6 +2236,32 @@ def render_markdown(report: dict[str, Any]) -> str:
             "empty_sections",
             lambda item: (
                 f"- {_code(item['path'])}:{item['line']}: {_code(item['heading'])}"
+            ),
+        ),
+        (
+            "Undefined Footnotes",
+            "undefined_footnotes",
+            lambda item: f"- {_code(item['path'])}:{item['line']}: {_code('[^' + item['key'] + ']')} has no definition",
+        ),
+        (
+            "Unused Footnotes",
+            "unused_footnotes",
+            lambda item: f"- {_code(item['path'])}:{item['line']}: {_code('[^' + item['key'] + ']:')} is never referenced",
+        ),
+        (
+            "Missing Backlinks",
+            "missing_backlinks",
+            lambda item: (
+                f"- {_code(item['source'])}:{item['line']} -> {_code(item['target'])}; "
+                f"proposal: {item['proposal']}"
+            ),
+        ),
+        (
+            "Slug-Ambiguous Links",
+            "slug_ambiguous_links",
+            lambda item: (
+                f"- {_code(item['source'])}:{item['line']} -> {_code(item['target'])}; "
+                f"same normalized name: {', '.join(_code(path) for path in item['candidates'])}"
             ),
         ),
         (
