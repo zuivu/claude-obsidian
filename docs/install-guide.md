@@ -230,6 +230,9 @@ separately configured adapter is explicitly approved. For PDFs, pass
 `--pdf-engine auto` to `capture plan` and `capture apply` to extract text per
 page with whichever of `pdftotext`, Docling and a local Ollama vision model
 (`--ollama-model` or `CLAUDE_OBSIDIAN_PDF_VISION_MODEL`) are installed.
+Docling downloads model weights from Hugging Face on first use, so the router
+skips it until you prefetch them with `docling-tools models download` or pass
+`--allow-model-download` to accept that download.
 
 ## Upgrade and rollback
 

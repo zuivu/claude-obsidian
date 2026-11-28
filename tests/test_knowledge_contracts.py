@@ -258,6 +258,16 @@ class KnowledgeContractTests(unittest.TestCase):
             with self.assertRaises(TransactionError):
                 inspect_bundle(vault, as_save)
 
+    def test_host_model_pdf_read_becomes_a_pasted_text_raw_capture(self) -> None:
+        ingest = (ROOT / "skills/wiki-ingest/SKILL.md").read_text(encoding="utf-8")
+        section = ingest.split("## PDF sources", 1)[1].split("\n## ", 1)[0]
+        templates = set(re.findall(r"`(\.raw/conversations/[^`]+)`", section))
+        self.assertEqual({".raw/conversations/YYYY-MM-DD-<slug>-host-read.md"}, templates)
+        self.assertIn(".raw/conversations/YYYY-MM-DD-<slug>.md", ingest, "same path as pasted text")
+        for field in ("`source`", "`sha256`", "`pages`", "`extraction_engine: host-model`", "`consent`"):
+            self.assertIn(field, section)
+        self.assertIn("never to\nthe extract's `ocr-needed` stub", section)
+
     def test_marketplace_uninstall_uses_the_declared_name(self) -> None:
         marketplace = json.loads(
             (ROOT / "config/public-marketplace.json").read_text(encoding="utf-8")

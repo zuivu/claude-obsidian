@@ -25,8 +25,12 @@ its provider under that tool's own policy.
 - Image and EPUB support is metadata-only in core. PDF text extraction runs
   only on `capture --pdf-engine`, through optional local tools and a
   loopback-only Ollama model; a host-model read of PDF pages is a
-  consent-required plan step. URL, YouTube, OCR, transcription, and semantic
-  extraction do not otherwise execute in core.
+  consent-required plan step. Docling needs model weights it would otherwise
+  download from Hugging Face on first use, so the router runs it only from a
+  prefetched model directory (`docling-tools models download`, or
+  `DOCLING_ARTIFACTS_PATH`) with the Hugging Face hub set offline, and skips
+  it otherwise. URL, YouTube, OCR, transcription, and semantic extraction do
+  not otherwise execute in core.
 - Lint, migration dry runs, capture plans, contract checks, and artifact audits
   are read-only.
 
@@ -40,6 +44,9 @@ boundary:
 - Contextual-prefix generation may send page text to a configured model only
   with its explicit egress flag; local/BM25 fallbacks remain available.
 - Remote Ollama endpoints are refused unless the remote opt-in is supplied.
+- `capture --allow-model-download` (or `CLAUDE_OBSIDIAN_ALLOW_MODEL_DOWNLOAD=1`)
+  lets Docling and its OCR backend download model weights from their hosts,
+  such as Hugging Face. They fetch models; vault content stays local.
 - External capture actions are inert argv plans. A separately configured runner
   must revalidate HTTPS redirects and public network addresses before use.
 

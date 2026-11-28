@@ -438,21 +438,32 @@ def _capture_inputs(
 
 
 def _plan_pdf_extractions(
-    root: Path, config: CaptureConfig, plans: list[dict[str, Any]], args: argparse.Namespace
+    root: Path,
+    config: CaptureConfig,
+    budget: CaptureBudget,
+    plans: list[dict[str, Any]],
+    args: argparse.Namespace,
 ) -> list[dict[str, Any]]:
     """Attach a create-only extracted-text capture to each PDF plan item."""
 
     writes: list[dict[str, Any]] = []
     if args.pdf_engine is None:
         return writes
+    extracted: dict[str, dict[str, Any]] = {}
     for item in plans:
         if item["metadata"]["kind"] != "pdf":
+            continue
+        prior = extracted.get(item["source_identity"])
+        if prior is not None:
+            item["extraction"] = {**prior, "would_change": False}
             continue
         try:
             result = extract_pdf(
                 root / item["source"],
                 engine=args.pdf_engine,
                 vision_model=args.ollama_model,
+                max_bytes=budget.max_file_bytes,
+                allow_model_download=args.allow_model_download,
             )
         except PdfExtractError as exc:
             raise CaptureValidationError(exc.code, str(exc)) from exc
@@ -480,6 +491,7 @@ def _plan_pdf_extractions(
             "size_bytes": len(content),
             "would_change": not exists,
         }
+        extracted[item["source_identity"]] = item["extraction"]
         if not exists:
             writes.append(
                 {"path": relative, "mode": "create", "content": content.decode("utf-8")}
@@ -495,7 +507,7 @@ def command_capture_adapters(args: argparse.Namespace) -> int:
 def command_capture_plan(args: argparse.Namespace) -> int:
     root, config, budget, sources = _capture_inputs(args)
     plans = plan_filesystem_batch(root, sources, config=config, budget=budget)
-    extraction_writes = _plan_pdf_extractions(root, config, plans, args)
+    extraction_writes = _plan_pdf_extractions(root, config, budget, plans, args)
     _emit(
         {
             "schema": "claude-obsidian.capture-plan.v1",
@@ -530,7 +542,7 @@ def command_capture_apply(args: argparse.Namespace) -> int:
                 "sha256": item["source_identity"],
             }
         )
-    for write in _plan_pdf_extractions(root, config, plans, args):
+    for write in _plan_pdf_extractions(root, config, budget, plans, args):
         expected_hashes[write["path"]] = None
         writes.append(write)
     operation = {
@@ -874,6 +886,11 @@ def _add_pdf_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--ollama-model",
         help="Local Ollama vision model for scanned or figure pages",
+    )
+    parser.add_argument(
+        "--allow-model-download",
+        action="store_true",
+        help="Let Docling download its models from Hugging Face when none are prefetched",
     )
 
 

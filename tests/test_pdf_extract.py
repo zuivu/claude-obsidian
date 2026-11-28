@@ -63,11 +63,11 @@ page = args[args.index("-f") + 1]
 Path(args[-1] + ".png").write_bytes(f"PNG page {page}".encode())
 """,
     "docling": """
-if spec.get("docling_fail"):
-    sys.exit(3)
 out = Path(args[args.index("--output") + 1])
 rng = args[args.index("--page-range") + 1] if "--page-range" in args else "all"
-(out / (Path(args[0]).stem + ".md")).write_text(f"DOCLING {rng}")
+noise = os.urandom(4).hex() if spec.get("docling_random") else ""
+offline = os.environ.get("HF_HUB_OFFLINE")
+(out / (Path(args[0]).stem + ".md")).write_text(f"DOCLING {rng}{noise} offline={offline}")
 """,
 }
 
@@ -83,7 +83,11 @@ def write_shims(bin_dir: Path, names) -> None:
             "args = sys.argv[1:]\n"
             "spec = json.loads(Path(os.environ['FAKE_PDF_SPEC']).read_text())\n"
             "with open(os.environ['FAKE_PDF_LOG'], 'a') as log:\n"
-            f"    log.write(json.dumps([{name!r}, *args]) + '\\n')\n" + SHIMS[name]
+            f"    log.write(json.dumps([{name!r}, *args]) + '\\n')\n"
+            f"marker = spec.get('fail', {{}}).get({name!r})\n"
+            "if marker is not None and any(marker in arg for arg in args):\n"
+            "    sys.stderr.write('error: ' + ' '.join(args) + '\\n')\n"
+            "    sys.exit(1)\n" + SHIMS[name]
         )
         script.chmod(0o755)
 
@@ -91,7 +95,7 @@ def write_shims(bin_dir: Path, names) -> None:
 class Fake:
     """A PDF path plus a PATH holding only the requested tool shims."""
 
-    def __init__(self, test: unittest.TestCase, pages, *, images=None, tools=(), **extra):
+    def __init__(self, test: unittest.TestCase, pages, *, images=None, tools=(), models=True, **extra):
         tmp = Path(test.enterContext(tempfile.TemporaryDirectory()))
         self.pdf = tmp / "doc.pdf"
         self.pdf.write_bytes(b"%PDF-1.4\nfake\n")
@@ -101,10 +105,15 @@ class Fake:
         self.log.touch()
         self.bin = tmp / "bin"
         write_shims(self.bin, tools)
-        self.env = {"PATH": str(self.bin), "FAKE_PDF_SPEC": str(spec), "FAKE_PDF_LOG": str(self.log)}
+        self.models = tmp / "home/.cache/docling/models"
+        if models:
+            self.models.mkdir(parents=True)
+        self.env = {"PATH": str(self.bin), "FAKE_PDF_SPEC": str(spec), "FAKE_PDF_LOG": str(self.log),
+                    "HOME": str(tmp / "home")}
         test.enterContext(unittest.mock.patch.dict(os.environ, self.env))
         test.enterContext(unittest.mock.patch.dict(sys.modules, {"pypdf": None}))
-        os.environ.pop(pdf_extract.VISION_MODEL_ENV, None)
+        for name in (pdf_extract.VISION_MODEL_ENV, pdf_extract.ALLOW_DOWNLOAD_ENV, "DOCLING_ARTIFACTS_PATH"):
+            os.environ.pop(name, None)
 
     def calls(self, tool):
         lines = self.log.read_text().splitlines()
@@ -122,7 +131,8 @@ class ClassificationTests(unittest.TestCase):
         self.assertEqual(classify(probe_page(1, PROSE, 2)), "complex")
         self.assertEqual(classify(probe_page(1, "p. 3", 1)), "scanned")
         self.assertEqual(classify(probe_page(1, "", 0)), "simple", "blank page is not scanned")
-        self.assertEqual(classify(probe_page(1, "", None)), "scanned", "unknown images fail toward OCR")
+        self.assertEqual(classify(probe_page(1, "", None)), "simple", "blank without image info is not scanned")
+        self.assertEqual(classify(probe_page(1, "p. 3", None)), "scanned", "a stray text layer still fails toward OCR")
 
     def test_probe_counts_and_layout_flags(self):
         probe = probe_page(4, TABLE, 0)
@@ -187,7 +197,7 @@ class ExtractionTests(unittest.TestCase):
         result = extract_pdf(fake.pdf)
         self.assertEqual(result["page_tools"]["2"], "pdftotext")
         self.assertEqual(result["page_tools"]["5"], "ocr-needed")
-        self.assertIn("figures/tables may be missing on pages 2, 9", result["flags"])
+        self.assertIn("figures-tables-may-be-missing: pages 2, 9", result["flags"])
         self.assertIn(pdf_extract.HINTS["docling"], result["install_hints"])
         self.assertIn(pdf_extract.HINTS["ollama"], result["install_hints"])
         self.assertEqual(
@@ -216,14 +226,14 @@ class ExtractionTests(unittest.TestCase):
         result = extract_pdf(fake.pdf, vision=broken)
         self.assertEqual(result["pending_steps"][0]["pages"], [5, 9])
         self.assertEqual(result["page_tools"]["9"], "ocr-needed")
-        self.assertTrue(any("ollama failed on page 5" in flag for flag in result["flags"]))
+        self.assertIn("ollama-failed: pages 5, 9", result["flags"])
 
     def test_docling_failure_reroutes_its_pages(self):
-        fake = Fake(self, self.PAGES, images=self.IMAGES, tools=(*POPPLER, "docling"), docling_fail=True)
+        fake = Fake(self, self.PAGES, images=self.IMAGES, tools=(*POPPLER, "docling"), fail={"docling": ""})
         result = extract_pdf(fake.pdf, vision=lambda png: "V")
         self.assertEqual(result["page_tools"]["2"], "pdftotext")
         self.assertEqual(result["page_tools"]["5"], "ollama")
-        self.assertTrue(any(flag.startswith("docling failed on pages 2-5") for flag in result["flags"]))
+        self.assertIn("docling-failed: pages 2-5", result["flags"])
 
     def test_pdftotext_missing_uses_pypdf(self):
         fake = Fake(self, [], tools=())
@@ -233,8 +243,57 @@ class ExtractionTests(unittest.TestCase):
         with unittest.mock.patch.dict(sys.modules, {"pypdf": module}):
             result = extract_pdf(fake.pdf)
         self.assertEqual(result["page_tools"], {"1": "pypdf", "2": "pypdf"})
-        self.assertIn("pypdf text layer only: figures/tables may be missing", result["flags"])
+        self.assertIn("pypdf-text-only", result["flags"])
         self.assertIn(pdf_extract.HINTS["poppler"], result["install_hints"])
+
+    def test_failing_text_layer_falls_back_to_pypdf_then_stub(self):
+        fake = Fake(self, [PROSE], tools=POPPLER, fail={"pdftotext": ""})
+        stub = extract_pdf(fake.pdf)
+        self.assertEqual((stub["status"], stub["page_tools"]), ("ocr-needed", {"all": "ocr-needed"}))
+        self.assertIn("pdftotext-failed", stub["flags"])
+        module = types.ModuleType("pypdf")
+        module.PdfReader = lambda path: types.SimpleNamespace(
+            pages=[types.SimpleNamespace(extract_text=lambda: PROSE)])
+        with unittest.mock.patch.dict(sys.modules, {"pypdf": module}):
+            self.assertEqual(extract_pdf(fake.pdf)["page_tools"], {"1": "pypdf"})
+
+        def unreadable(path):
+            raise ValueError("encrypted")
+
+        module.PdfReader = unreadable
+        with unittest.mock.patch.dict(sys.modules, {"pypdf": module}):
+            result = extract_pdf(fake.pdf)
+        self.assertEqual(result["status"], "ocr-needed")
+        self.assertEqual(result["flags"][:2], ["pdftotext-failed", "pypdf-failed"])
+
+    def test_failing_image_probe_degrades_to_unknown_images(self):
+        fake = Fake(self, [PROSE], tools=POPPLER, fail={"pdfimages": ""})
+        result = extract_pdf(fake.pdf)
+        self.assertEqual(result["page_tools"], {"1": "pdftotext"})
+        self.assertIn("image-info-unavailable", result["flags"])
+
+    def test_blank_pages_without_image_info_need_no_consent(self):
+        fake = Fake(self, [PROSE, ""], tools=("pdftotext", "pdftoppm"))
+        result = extract_pdf(fake.pdf)
+        self.assertEqual(result["page_tools"], {"1": "pdftotext", "2": "pdftotext"})
+        self.assertEqual((result["status"], result["pending_steps"]), ("complete", []))
+        self.assertIn("image-info-unavailable", result["flags"])
+
+    def test_text_layer_output_is_bounded(self):
+        fake = Fake(self, [PROSE, PROSE], tools=POPPLER)
+        module = types.ModuleType("pypdf")
+        module.PdfReader = lambda path: types.SimpleNamespace(
+            pages=[types.SimpleNamespace(extract_text=lambda: PROSE)] * 2)
+        with unittest.mock.patch.dict(sys.modules, {"pypdf": module}):
+            result = extract_pdf(fake.pdf, max_bytes=len(PROSE))
+        self.assertEqual(result["status"], "ocr-needed")
+        self.assertEqual(result["flags"][:2], ["pdftotext-failed", "pypdf-failed"])
+
+    def test_forced_engine_failure_is_a_typed_error(self):
+        fake = Fake(self, [PROSE], tools=POPPLER, fail={"pdftotext": ""})
+        with self.assertRaises(PdfExtractError) as caught:
+            extract_pdf(fake.pdf, engine="pdftotext")
+        self.assertEqual(caught.exception.code, "PDF_TOOL_FAILED")
 
     def test_no_text_tool_writes_stub(self):
         fake = Fake(self, [], tools=())
@@ -245,6 +304,28 @@ class ExtractionTests(unittest.TestCase):
         self.assertIn("> [!warning] ocr-needed", result["markdown"])
         for key in ("poppler", "pypdf", "docling"):
             self.assertIn(pdf_extract.HINTS[key], result["install_hints"])
+
+    def test_docling_needs_cached_models_unless_download_is_allowed(self):
+        fake = Fake(self, self.PAGES, images=self.IMAGES, tools=(*POPPLER, "docling"), models=False)
+        result = extract_pdf(fake.pdf)
+        self.assertEqual(fake.calls("docling"), [])
+        self.assertEqual(result["page_tools"]["2"], "pdftotext")
+        self.assertIn(pdf_extract.HINTS["docling-models"], result["install_hints"])
+        self.assertNotIn(pdf_extract.HINTS["docling"], result["install_hints"])
+        with self.assertRaises(PdfExtractError) as caught:
+            extract_pdf(fake.pdf, engine="docling")
+        self.assertEqual(caught.exception.code, "PDF_TOOL_MISSING")
+        allowed = extract_pdf(fake.pdf, allow_model_download=True)
+        self.assertIn("DOCLING 2-5 offline=None", allowed["markdown"])
+        os.environ[pdf_extract.ALLOW_DOWNLOAD_ENV] = "1"
+        self.assertEqual(extract_pdf(fake.pdf)["page_tools"]["2"], "docling")
+
+    def test_cached_docling_models_run_offline_from_the_artifacts_path(self):
+        fake = Fake(self, [PROSE, TABLE], tools=(*POPPLER, "docling"))
+        result = extract_pdf(fake.pdf)
+        call = fake.calls("docling")[0]
+        self.assertEqual(call[call.index("--artifacts-path") + 1], str(fake.models))
+        self.assertIn("DOCLING 2-2 offline=1", result["markdown"])
 
     def test_engine_overrides(self):
         fake = Fake(self, self.PAGES, images=self.IMAGES, tools=(*POPPLER, "docling"))
@@ -367,26 +448,41 @@ class RealPdfTests(unittest.TestCase):
 
 
 class CaptureIntegrationTests(unittest.TestCase):
-    def test_capture_apply_stores_extraction_as_reviewed_raw_capture(self):
-        fake = Fake(self, [PROSE, ""], images={2: 1}, tools=POPPLER)
+    def vault(self, fake, *names):
         vault = Path(self.enterContext(tempfile.TemporaryDirectory())) / "vault"
         for folder in (".obsidian", "wiki", ".raw", "inbox"):
             (vault / folder).mkdir(parents=True)
-        vault = vault.resolve()
-        shutil.copyfile(fake.pdf, vault / "inbox/doc.pdf")
+        for name in names:
+            (vault / "inbox" / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(fake.pdf, vault / "inbox" / name)
+        return vault.resolve()
+
+    def core(self, vault, *args):
         env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
-        common = [sys.executable, str(ROOT / "scripts/claude-obsidian.py"), "capture", "apply",
-                  "--vault", str(vault), "--operation-id", "capture-pdf-test",
-                  "--generated-at", "2026-07-11T12:00:00Z", "--pdf-engine", "auto", "inbox/doc.pdf"]
-        planned = subprocess.run(common, capture_output=True, text=True, env=env, check=False)
+        return subprocess.run([sys.executable, str(ROOT / "scripts/claude-obsidian.py"), *args,
+                               "--vault", str(vault)], capture_output=True, text=True, env=env, check=False)
+
+    def capture(self, vault, sources, *extra):
+        return self.core(vault, "capture", "apply", "--operation-id", "capture-pdf-test",
+                         "--generated-at", "2026-07-11T12:00:00Z", "--pdf-engine", "auto", *sources, *extra)
+
+    def plan(self, vault, sources):
+        planned = self.capture(vault, sources)
         self.assertEqual(planned.returncode, 0, planned.stderr)
-        plan = json.loads(planned.stdout)
+        return json.loads(planned.stdout)
+
+    def apply(self, vault, sources, plan):
+        return self.capture(vault, sources, "--approved-plan-sha256", plan["approved_plan_sha256"], "--apply")
+
+    def test_capture_apply_stores_extraction_as_reviewed_raw_capture(self):
+        fake = Fake(self, [PROSE, ""], images={2: 1}, tools=POPPLER)
+        vault = self.vault(fake, "doc.pdf")
+        plan = self.plan(vault, ["inbox/doc.pdf"])
         self.assertFalse((vault / ".raw/captured").exists(), "dry run writes nothing")
         extraction = plan["items"][0]["extraction"]
         self.assertEqual(extraction["page_tools"], {"1": "pdftotext", "2": "ocr-needed"})
         self.assertEqual(extraction["pending_steps"][0]["pages"], [2])
-        applied = subprocess.run([*common, "--approved-plan-sha256", plan["approved_plan_sha256"], "--apply"],
-                                 capture_output=True, text=True, env=env, check=False)
+        applied = self.apply(vault, ["inbox/doc.pdf"], plan)
         self.assertEqual(applied.returncode, 0, applied.stderr)
         changed = json.loads(applied.stdout)["transaction"]["changed_paths"]
         text_path = extraction["stored_path"]
@@ -394,8 +490,77 @@ class CaptureIntegrationTests(unittest.TestCase):
         stored = (vault / text_path).read_text()
         self.assertIn('  - "1: pdftotext"\n  - "2: ocr-needed"\n', stored)
         self.assertIn(f'source: "{plan["items"][0]["stored_path"]}"', stored)
-        again = subprocess.run(common, capture_output=True, text=True, env=env, check=False)
+        again = self.capture(vault, ["inbox/doc.pdf"])
         self.assertEqual(json.loads(again.stdout)["status"], "noop", "identical extraction is not recaptured")
+
+    def test_one_unreadable_pdf_does_not_abort_the_batch(self):
+        fake = Fake(self, [PROSE], tools=POPPLER, fail={"pdftotext": "bad.pdf"})
+        vault = self.vault(fake, "good.pdf")
+        (vault / "inbox/bad.pdf").write_bytes(b"%PDF-1.4\ncorrupt\n")
+        sources = ["inbox/good.pdf", "inbox/bad.pdf"]
+        plan = self.plan(vault, sources)
+        good, bad = (item["extraction"] for item in plan["items"])
+        self.assertEqual((good["status"], bad["status"]), ("complete", "ocr-needed"))
+        self.assertIn("pdftotext-failed", bad["flags"])
+        applied = self.apply(vault, sources, plan)
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+
+    def test_extraction_respects_the_capture_file_budget(self):
+        fake = Fake(self, [PROSE, PROSE], tools=POPPLER)
+        vault = self.vault(fake, "doc.pdf")
+        planned = self.capture(vault, ["inbox/doc.pdf"], "--max-file-bytes", str(len(PROSE)))
+        self.assertEqual(planned.returncode, 0, planned.stderr)
+        self.assertIn("pdftotext-failed", json.loads(planned.stdout)["items"][0]["extraction"]["flags"])
+
+    def test_duplicate_pdfs_in_one_batch_extract_once(self):
+        fake = Fake(self, [PROSE], tools=POPPLER)
+        sources = ["inbox/a/doc.pdf", "inbox/b/doc.pdf"]
+        vault = self.vault(fake, "a/doc.pdf", "b/doc.pdf")
+        plan = self.plan(vault, sources)
+        paths = [write["path"] for write in plan["operation"]["writes"]]
+        self.assertEqual(len(paths), 2, paths)
+        first, second = (item["extraction"] for item in plan["items"])
+        self.assertEqual(first["stored_path"], second["stored_path"])
+        self.assertEqual((first["would_change"], second["would_change"]), (True, False))
+        self.assertEqual(len(fake.calls("pdftotext")), 1, "the duplicate is not re-extracted")
+        applied = self.apply(vault, sources, plan)
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+
+    def test_model_download_is_an_explicit_capture_flag(self):
+        fake = Fake(self, [PROSE, TABLE], tools=(*POPPLER, "docling"), models=False)
+        vault = self.vault(fake, "doc.pdf")
+        self.assertEqual(self.plan(vault, ["inbox/doc.pdf"])["items"][0]["extraction"]["page_tools"]["2"],
+                         "pdftotext")
+        allowed = self.capture(vault, ["inbox/doc.pdf"], "--allow-model-download")
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+        self.assertEqual(json.loads(allowed.stdout)["items"][0]["extraction"]["page_tools"]["2"], "docling")
+
+    def test_failing_tool_stderr_never_reaches_the_raw_file(self):
+        fake = Fake(self, [PROSE, TABLE], tools=(*POPPLER, "docling"), fail={"docling": ""})
+        vault = self.vault(fake, "doc.pdf")
+        plan = self.plan(vault, ["inbox/doc.pdf"])
+        self.assertEqual(plan["items"][0]["extraction"]["flags"],
+                         ["docling-failed: pages 2", "figures-tables-may-be-missing: pages 2"])
+        applied = self.apply(vault, ["inbox/doc.pdf"], plan)
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        stored = (vault / plan["items"][0]["extraction"]["stored_path"]).read_text()
+        self.assertNotIn("co-docling", stored)
+        self.assertNotIn(tempfile.gettempdir(), stored)
+
+    def test_reviewed_operation_applies_verbatim_when_engine_output_varies(self):
+        fake = Fake(self, [PROSE, TABLE], tools=(*POPPLER, "docling"), docling_random=True)
+        vault = self.vault(fake, "doc.pdf")
+        plan = self.plan(vault, ["inbox/doc.pdf"])
+        rerun = self.apply(vault, ["inbox/doc.pdf"], plan)
+        self.assertNotEqual(rerun.returncode, 0)
+        self.assertIn("PLAN_CHANGED", rerun.stderr)
+        bundle = vault.parent / "reviewed.json"
+        bundle.write_text(json.dumps(plan["operation"]))
+        applied = self.core(vault, "transaction", "apply", str(bundle),
+                            "--approved-plan-sha256", plan["approved_plan_sha256"])
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        write = next(w for w in plan["operation"]["writes"] if "content" in w)
+        self.assertEqual((vault / write["path"]).read_text(), write["content"])
 
 
 if __name__ == "__main__":

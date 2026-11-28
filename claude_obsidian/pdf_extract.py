@@ -11,6 +11,7 @@ plans. Pages nothing could read become ``ocr-needed`` stubs.
 from __future__ import annotations
 
 import base64
+import functools
 import importlib
 import json
 import os
@@ -18,6 +19,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.request
 from dataclasses import dataclass
@@ -27,6 +29,7 @@ from typing import Callable, Iterable, Mapping
 SCHEMA = "claude-obsidian.pdf-extraction.v1"
 ENGINES = ("auto", "pdftotext", "docling", "ollama", "ai")
 VISION_MODEL_ENV = "CLAUDE_OBSIDIAN_PDF_VISION_MODEL"
+ALLOW_DOWNLOAD_ENV = "CLAUDE_OBSIDIAN_ALLOW_MODEL_DOWNLOAD"
 OLLAMA_URL = "http://127.0.0.1:11434"
 SCANNED_MAX_CHARS = 50
 MERGE_GAP = 2
@@ -34,6 +37,7 @@ TOOL_TIMEOUT = 300.0
 DOCLING_TIMEOUT = 3600.0
 VISION_TIMEOUT = 900.0
 MAX_OLLAMA_RESPONSE = 8 * 1024 * 1024
+MAX_OUTPUT = 64 * 1024 * 1024
 VISION_PROMPT = (
     "Transcribe every piece of text on this PDF page as Markdown, in reading "
     "order. Reproduce tables as Markdown tables and describe each figure in one "
@@ -46,12 +50,16 @@ HINTS = {
     "pypdf": "or install pypdf for a text-only fallback (python3 -m pip install pypdf)",
     "docling": "install Docling for tables, figures, and OCR "
     "(pipx install docling or uv tool install docling)",
+    "docling-models": "Docling models are not cached, so Docling was skipped rather than "
+    "downloading them from Hugging Face; prefetch with `docling-tools models download` "
+    f"or pass --allow-model-download ({ALLOW_DOWNLOAD_ENV}=1)",
     "ollama": "run Ollama locally with a vision model and set "
     f"{VISION_MODEL_ENV} (or pass --ollama-model)",
 }
 
 TextTool = str  # "pdftotext" or "pypdf"
 Vision = Callable[[bytes], str]
+Docling = Callable[[int | None, int | None], str]  # (first, last) -> Markdown
 
 
 class PdfExtractError(RuntimeError):
@@ -96,8 +104,11 @@ def probe_page(page: int, layout_text: str, images: int | None) -> PageProbe:
 
 def classify(probe: PageProbe) -> str:
     if probe.chars < SCANNED_MAX_CHARS:
-        # A text-free page with no images is blank, not scanned.
-        return "simple" if probe.images == 0 else "scanned"
+        # A text-free page with no known images is blank, not scanned; without
+        # pdfimages the caller records image-info-unavailable instead of
+        # asking for a host-model read of every blank page.
+        blank = probe.images == 0 or (probe.images is None and probe.chars == 0)
+        return "simple" if blank else "scanned"
     if probe.images or probe.tabular or probe.columns:
         return "complex"
     return "simple"
@@ -159,43 +170,63 @@ def runs(pages: Iterable[int]) -> list[tuple[int, int]]:
     return result
 
 
-def _run(argv: list[str], timeout: float = TOOL_TIMEOUT) -> bytes:
+def _run(
+    argv: list[str],
+    timeout: float = TOOL_TIMEOUT,
+    limit: int = MAX_OUTPUT,
+    env: Mapping[str, str] | None = None,
+) -> bytes:
+    """Run a tool with stderr discarded and stdout capped at ``limit`` bytes."""
+
     try:
-        completed = subprocess.run(
+        process = subprocess.Popen(
             argv,
             stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=timeout,
-            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=env,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise ToolFailure(f"{argv[0]} failed: {exc}") from exc
-    if completed.returncode != 0:
-        detail = completed.stderr.decode("utf-8", "replace").strip()[-400:]
-        raise ToolFailure(f"{argv[0]} exited {completed.returncode}: {detail}")
-    return completed.stdout
+    except OSError as exc:
+        raise ToolFailure(f"{argv[0]} could not start") from exc
+    timer = threading.Timer(timeout, process.kill)
+    timer.start()
+    try:
+        output = process.stdout.read(limit + 1)  # type: ignore[union-attr]
+        if len(output) > limit:
+            process.kill()
+        returncode = process.wait()
+    finally:
+        timer.cancel()
+        process.stdout.close()  # type: ignore[union-attr]
+    if len(output) > limit:
+        raise ToolFailure(f"{argv[0]} output exceeds {limit} bytes")
+    if returncode != 0:
+        raise ToolFailure(f"{argv[0]} exited {returncode}")
+    return output
 
 
-def _pdftotext_pages(path: Path) -> list[str]:
-    output = _run(["pdftotext", "-enc", "UTF-8", "-layout", str(path), "-"]).decode(
-        "utf-8", "replace"
-    )
+def _pdftotext_pages(path: Path, limit: int) -> list[str]:
+    output = _run(
+        ["pdftotext", "-enc", "UTF-8", "-layout", str(path), "-"], limit=limit
+    ).decode("utf-8", "replace")
     pages = output.split("\f")
     if pages and not pages[-1].strip():
         pages.pop()
     return pages
 
 
-def _pypdf_pages(path: Path) -> list[str] | None:
+def _pypdf_pages(path: Path, limit: int) -> list[str] | None:
     try:
         pypdf = importlib.import_module("pypdf")
     except ImportError:
         return None
     try:
-        reader = pypdf.PdfReader(str(path))
-        return [page.extract_text() or "" for page in reader.pages]
+        pages = [page.extract_text() or "" for page in pypdf.PdfReader(str(path)).pages]
     except Exception as exc:  # pypdf raises many parser-specific types
-        raise PdfExtractError("PDF_UNREADABLE", f"pypdf could not read the PDF: {exc}") from exc
+        raise ToolFailure("pypdf could not read the PDF") from exc
+    if sum(len(page.encode("utf-8")) for page in pages) > limit:
+        raise ToolFailure(f"pypdf output exceeds {limit} bytes")
+    return pages
 
 
 def _image_counts(path: Path) -> dict[int, int]:
@@ -208,7 +239,32 @@ def _image_counts(path: Path) -> dict[int, int]:
     return counts
 
 
-def _docling_run(path: Path, first: int | None, last: int | None) -> str:
+def _docling_options(allow_download: bool) -> tuple[list[str], dict[str, str] | None] | None:
+    """Docling's extra argv and env, or None when running it would download models.
+
+    Only a prefetched model directory (``docling-tools models download``) counts
+    as cached; without the download opt-in Docling also runs with the Hugging
+    Face hub offline.
+    """
+
+    configured = os.environ.get("DOCLING_ARTIFACTS_PATH")
+    models = Path(configured) if configured else Path.home() / ".cache" / "docling" / "models"
+    argv = ["--artifacts-path", str(models)] if models.is_dir() else []
+    if allow_download:
+        return argv, None
+    if not argv:
+        return None
+    return argv, {**os.environ, "HF_HUB_OFFLINE": "1"}
+
+
+def _docling_run(
+    path: Path,
+    first: int | None,
+    last: int | None,
+    *,
+    limit: int,
+    options: tuple[list[str], dict[str, str] | None],
+) -> str:
     with tempfile.TemporaryDirectory(prefix="co-docling-") as tmp:
         argv = [
             "docling",
@@ -219,13 +275,16 @@ def _docling_run(path: Path, first: int | None, last: int | None) -> str:
             "placeholder",
             "--output",
             tmp,
+            *options[0],
         ]
         if first is not None:
             argv += ["--page-range", f"{first}-{last}"]
-        _run(argv, timeout=DOCLING_TIMEOUT)
+        _run(argv, timeout=DOCLING_TIMEOUT, env=options[1])
         produced = Path(tmp) / f"{path.stem}.md"
         if not produced.is_file():
             raise ToolFailure("docling produced no Markdown output")
+        if produced.stat().st_size > limit:
+            raise ToolFailure(f"docling output exceeds {limit} bytes")
         return produced.read_text(encoding="utf-8", errors="replace")
 
 
@@ -332,13 +391,18 @@ def extract_pdf(
     engine: str = "auto",
     vision: Vision | None = None,
     vision_model: str | None = None,
+    max_bytes: int = MAX_OUTPUT,
+    allow_model_download: bool = False,
 ) -> dict:
     """Extract a PDF page by page and return text, page->tool map, and plan steps.
 
     ``vision`` overrides the Ollama client (tests inject a fake). Otherwise a
     model from ``vision_model`` or the environment enables the local Ollama
     step. Host-model reads are never executed; they are returned as
-    consent-required pending steps.
+    consent-required pending steps. Each tool's text output is capped at
+    ``max_bytes``; an oversized output counts as that tool failing. Docling
+    runs only with prefetched models unless ``allow_model_download`` or the
+    environment opts in.
     """
 
     if engine not in ENGINES:
@@ -355,24 +419,15 @@ def extract_pdf(
     if vision is None and model:
         vision = ollama_vision(model)
     can_vision = vision is not None and has["pdftoppm"]
-
-    text_tool: TextTool | None = None
-    if has["pdftotext"]:
-        text_tool = "pdftotext"
-        text_pages = _pdftotext_pages(source)
-    else:
-        _hint(hints, "poppler")
-        pypdf_pages = _pypdf_pages(source)
-        if pypdf_pages is not None:
-            text_tool = "pypdf"
-            text_pages = pypdf_pages
-            flags.append("pypdf text layer only: figures/tables may be missing")
-        else:
-            _hint(hints, "pypdf")
+    allow_download = allow_model_download or os.environ.get(ALLOW_DOWNLOAD_ENV) == "1"
+    options = _docling_options(allow_download) if has["docling"] else None
+    docling: Docling | None = None
+    if options is not None:
+        docling = functools.partial(_docling_run, source, limit=max_bytes, options=options)
+    docling_hint = "docling-models" if has["docling"] else "docling"
 
     forced_requirements = {
         "pdftotext": ("pdftotext", "poppler"),
-        "docling": ("docling", "docling"),
         "ollama": ("pdftoppm", "poppler"),
     }
     if engine in forced_requirements:
@@ -381,15 +436,20 @@ def extract_pdf(
             raise PdfExtractError("PDF_TOOL_MISSING", f"{tool} is not installed; {HINTS[key]}")
         if engine == "ollama" and vision is None:
             raise PdfExtractError("PDF_TOOL_MISSING", f"no vision model configured; {HINTS['ollama']}")
+    if engine == "docling" and docling is None:
+        raise PdfExtractError("PDF_TOOL_MISSING", f"Docling is unavailable; {HINTS[docling_hint]}")
 
+    text_tool, text_pages = _text_layer(source, has["pdftotext"], engine, max_bytes, flags, hints)
     if text_tool is None:
-        return _whole_document(source, engine, has["docling"], flags, hints)
+        return _whole_document(engine, docling, docling_hint, flags, hints)
 
     images: dict[int, int] | None = None
-    if has["pdfimages"]:
-        images = _image_counts(source)
-    else:
-        flags.append("pdfimages unavailable: figure pages cannot be detected")
+    try:
+        images = _image_counts(source) if has["pdfimages"] else None
+    except ToolFailure:
+        pass
+    if images is None:
+        flags.append("image-info-unavailable")
     probes = [
         probe_page(index, text, None if images is None else images.get(index, 0))
         for index, text in enumerate(text_pages, start=1)
@@ -397,9 +457,9 @@ def extract_pdf(
     classes = {probe.page: classify(probe) for probe in probes}
 
     if engine == "auto":
-        assignment = route(probes, text_tool=text_tool, docling=has["docling"], vision=can_vision)
-        if not has["docling"] and any(kind != "simple" for kind in classes.values()):
-            _hint(hints, "docling")
+        assignment = route(probes, text_tool=text_tool, docling=docling is not None, vision=can_vision)
+        if docling is None and any(kind != "simple" for kind in classes.values()):
+            _hint(hints, docling_hint)
     else:
         forced = {"pdftotext": text_tool, "docling": "docling", "ollama": "ollama", "ai": "host-read"}
         assignment = {probe.page: forced[engine] for probe in probes}
@@ -408,32 +468,35 @@ def extract_pdf(
     for first, last in runs(page for page, tool in assignment.items() if tool == "docling"):
         try:
             whole = first == 1 and last == len(probes)
-            text = _docling_run(source, None if whole else first, None if whole else last)
+            text = docling(None if whole else first, None if whole else last)  # type: ignore[misc]
         except ToolFailure as exc:
             if engine == "docling":
                 raise PdfExtractError("PDF_TOOL_FAILED", str(exc)) from exc
-            flags.append(f"docling failed on pages {first}-{last}: {exc}")
+            flags.append(f"docling-failed: pages {_ranges(range(first, last + 1))}")
             assignment.update(
                 route(probes[first - 1 : last], text_tool=text_tool, docling=False, vision=can_vision)
             )
             continue
         segments.append(_Segment(first, last, "docling", text))
 
+    vision_failed = []
     for page in sorted(page for page, tool in assignment.items() if tool == "ollama"):
         try:
             text = vision(_render_page(source, page))  # type: ignore[misc]
         except ToolFailure as exc:
             if engine == "ollama":
                 raise PdfExtractError("PDF_TOOL_FAILED", str(exc)) from exc
-            flags.append(f"ollama failed on page {page}: {exc}")
+            vision_failed.append(page)
             assignment[page] = "host-read"
             continue
         segments.append(_Segment(page, page, "ollama", text))
+    if vision_failed:
+        flags.append(f"ollama-failed: pages {_ranges(vision_failed)}")
 
     if engine == "auto":
         degraded = [p for p, kind in classes.items() if kind == "complex" and assignment[p] == text_tool]
         if degraded:
-            flags.append(f"figures/tables may be missing on pages {_ranges(degraded)}")
+            flags.append(f"figures-tables-may-be-missing: pages {_ranges(degraded)}")
 
     for page, tool in assignment.items():
         if tool == text_tool and (text_pages[page - 1].strip() or classes[page] != "scanned"):
@@ -456,18 +519,44 @@ def extract_pdf(
     )
 
 
+def _text_layer(
+    source: Path, has_pdftotext: bool, engine: str, limit: int, flags: list[str], hints: list[str]
+) -> tuple[TextTool | None, list[str]]:
+    """Read the text layer with pdftotext, else pypdf; a tool failure falls through."""
+
+    if has_pdftotext:
+        try:
+            return "pdftotext", _pdftotext_pages(source, limit)
+        except ToolFailure as exc:
+            if engine == "pdftotext":
+                raise PdfExtractError("PDF_TOOL_FAILED", str(exc)) from exc
+            flags.append("pdftotext-failed")
+    else:
+        _hint(hints, "poppler")
+    try:
+        pages = _pypdf_pages(source, limit)
+    except ToolFailure:
+        flags.append("pypdf-failed")
+        return None, []
+    if pages is None:
+        _hint(hints, "pypdf")
+        return None, []
+    flags.append("pypdf-text-only")
+    return "pypdf", pages
+
+
 def _whole_document(
-    source: Path, engine: str, has_docling: bool, flags: list[str], hints: list[str]
+    engine: str, docling: Docling | None, docling_hint: str, flags: list[str], hints: list[str]
 ) -> dict:
     """No text layer tool: one Docling run over everything, or a stub."""
 
-    if engine in ("auto", "docling") and has_docling:
+    if engine in ("auto", "docling") and docling is not None:
         try:
-            text = _docling_run(source, None, None)
+            text = docling(None, None)
         except ToolFailure as exc:
             if engine == "docling":
                 raise PdfExtractError("PDF_TOOL_FAILED", str(exc)) from exc
-            flags.append(f"docling failed: {exc}")
+            flags.append("docling-failed")
         else:
             return _result(engine=engine, page_count=None, classes={},
                            segments=[_Segment(0, 0, "docling", text)], unread=[],
@@ -475,7 +564,7 @@ def _whole_document(
     elif engine in ("pdftotext", "ollama"):
         raise PdfExtractError("PDF_TOOL_MISSING", f"no PDF text layer tool; {HINTS['poppler']}")
     elif engine == "auto":
-        _hint(hints, "docling")
+        _hint(hints, docling_hint)
     return _result(engine=engine, page_count=None, classes={},
                    segments=[_Segment(0, 0, "ocr-needed", "")], unread=["all"],
                    flags=flags, hints=hints)

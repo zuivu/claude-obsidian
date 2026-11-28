@@ -84,13 +84,23 @@ Docling, scanned and figure pages go to a loopback-only Ollama vision model
 optional and never installed for the user; a missing tool degrades to
 pdftotext, then pypdf, then an `ocr-needed` stub, and `install_hints` says
 what to install. `--pdf-engine pdftotext|docling|ollama|ai` forces one engine.
+Docling runs only from prefetched models (`docling-tools models download`);
+`--allow-model-download` lets it fetch them from Hugging Face, which is network
+egress: pass it only with the user's consent.
 
 Ingest the created `.raw/captured/<sha>-extract-<hash>.md` as the source text;
 its frontmatter records the PDF hash and page-to-tool map. Tell the user every
 `flags` entry, such as missing figures or tables. A `host-model-read` pending
 step sends page content to the host's model provider: run it only after
-explicit consent, and only for the listed pages. Never invent text for a page
-left `ocr-needed`.
+explicit consent, and only for the listed pages. Persist that read like pasted
+text: a create-only `.raw/conversations/YYYY-MM-DD-<slug>-host-read.md` in the
+same ingest bundle, with frontmatter `source` (the PDF's stored path),
+`sha256` (its hash), `pages`, `extraction_engine: host-model`, and `consent`
+(what the user approved, and when). Cite those pages to that file, never to
+the extract's `ocr-needed` stub. Never invent text for a page left
+`ocr-needed`. If engine output varies so the apply fails with `PLAN_CHANGED`,
+save the dry run's `operation` to a file and apply exactly those bytes with
+`transaction apply FILE --approved-plan-sha256 "$APPROVAL_SHA256"`.
 
 External source payloads added under `.raw/` must use transaction mode `create`.
 Never replace or edit an existing raw payload. A changed remote source receives a
