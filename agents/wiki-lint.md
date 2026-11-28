@@ -36,12 +36,14 @@ root, or selection is ambiguous.
    python3 "$CORE" lint --vault "$VAULT" --format json
    ```
 
-   Use `--strict` only when the parent wants findings reflected in the exit
-   status. Capture stdout, stderr, and the exit code distinctly. Optional
+   Use `--fail-on critical|warning|suggestion` (or `--strict`, which equals
+   `--fail-on warning`) only when the parent wants findings reflected in the
+   exit status. Capture stdout, stderr, and the exit code distinctly. Optional
    `--exclude GLOB` (repeatable) scopes specific paths out of scanning when
    the parent asks for it.
-2. Summarize page and link counts plus findings by rule and severity. Preserve
-   each finding's exact path, line, target, and diagnostic.
+2. Summarize page and link counts plus findings by rule and severity, using
+   the report's `severity_counts` and `category_severity`. Preserve each
+   finding's exact path, line, target, and diagnostic.
 3. Read affected pages to validate surprising results, especially ambiguous
    wikilinks, aliases, heading/block references, escaped pipes, code fences,
    frontmatter, empty sections, stale index entries, or provenance-ledger
