@@ -484,6 +484,20 @@ class CaptureIntegrationTests(unittest.TestCase):
         self.assertEqual(planned.returncode, 0, planned.stderr)
         self.assertIn("pdftotext-failed", json.loads(planned.stdout)["items"][0]["extraction"]["flags"])
 
+    def test_duplicate_pdfs_in_one_batch_extract_once(self):
+        fake = Fake(self, [PROSE], tools=POPPLER)
+        sources = ["inbox/a/doc.pdf", "inbox/b/doc.pdf"]
+        vault = self.vault(fake, "a/doc.pdf", "b/doc.pdf")
+        plan = self.plan(vault, sources)
+        paths = [write["path"] for write in plan["operation"]["writes"]]
+        self.assertEqual(len(paths), 2, paths)
+        first, second = (item["extraction"] for item in plan["items"])
+        self.assertEqual(first["stored_path"], second["stored_path"])
+        self.assertEqual((first["would_change"], second["would_change"]), (True, False))
+        self.assertEqual(len(fake.calls("pdftotext")), 1, "the duplicate is not re-extracted")
+        applied = self.apply(vault, sources, plan)
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+
     def test_failing_tool_stderr_never_reaches_the_raw_file(self):
         fake = Fake(self, [PROSE, TABLE], tools=(*POPPLER, "docling"), fail={"docling": ""})
         vault = self.vault(fake, "doc.pdf")

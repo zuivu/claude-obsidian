@@ -449,8 +449,13 @@ def _plan_pdf_extractions(
     writes: list[dict[str, Any]] = []
     if args.pdf_engine is None:
         return writes
+    extracted: dict[str, dict[str, Any]] = {}
     for item in plans:
         if item["metadata"]["kind"] != "pdf":
+            continue
+        prior = extracted.get(item["source_identity"])
+        if prior is not None:
+            item["extraction"] = {**prior, "would_change": False}
             continue
         try:
             result = extract_pdf(
@@ -485,6 +490,7 @@ def _plan_pdf_extractions(
             "size_bytes": len(content),
             "would_change": not exists,
         }
+        extracted[item["source_identity"]] = item["extraction"]
         if not exists:
             writes.append(
                 {"path": relative, "mode": "create", "content": content.decode("utf-8")}
