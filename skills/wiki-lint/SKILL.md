@@ -35,8 +35,10 @@ The repeatable `--exclude GLOB` flag scopes a path (for example a scratchpad
 folder) out of page, link-resolution, orphan, frontmatter, empty-section, and
 stale-index scanning.
 
-Use `--strict` only when a nonzero exit for findings is useful in automation.
-The command remains read-only either way.
+Each finding category has a severity: `critical`, `warning`, or `suggestion`.
+For a CI gate, `--fail-on LEVEL` exits 1 when any finding is at or above
+`LEVEL`; `--strict` equals `--fail-on warning`. The command remains read-only
+either way.
 
 The deterministic parser understands Obsidian wikilinks and embeds, Markdown
 links, aliases, heading and block fragments, escaped aliases, and code fences.
@@ -46,7 +48,12 @@ subprocess): when a link is ambiguous between a page and a gitignored file
 such as a build artifact, the gitignored candidate is dropped.
 It reports such categories as dead or ambiguous links, orphan pages, required
 frontmatter gaps (including `title`), empty sections, stale index entries, and
-source/claim ledger contract violations. Report only the
+source/claim ledger contract violations. Checks adapted from nvk/llm-wiki add
+footnote integrity, unreciprocated `related` entries, slug-ambiguous wikilinks,
+unresolved `sources` and `claim_ids`, uncited synthesized pages, uncovered
+source pages, tag near-duplicates, legacy `type` aliases, and freshness: a page
+older than its `volatility` window or citing a ledger source past
+`refresh_due`. Report only the
 checks and counts present in its output; do not claim that it performed
 semantic, stylistic, or prose-level contradiction analysis when it did
 not.
@@ -59,7 +66,8 @@ not.
 3. Explain that an orphan may be intentional and an ambiguous basename needs a
    path-qualified link; do not infer intent from the finding alone.
 4. Treat allowlisted findings as policy, not as proof that the target exists.
-5. Separate deterministic facts from suggested remediation.
+5. Separate deterministic facts from suggested remediation. A `proposal`
+   field is a candidate edit for the user to choose, never an applied fix.
 
 Do not write the Markdown rendering into the vault. Return it in chat or stdout.
 

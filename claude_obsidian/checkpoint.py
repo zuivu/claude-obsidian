@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from .json_utils import parse_finite_json_float
-from .lint_engine import lint_vault
+from .lint_engine import CATEGORY_SEVERITY, lint_vault
 from .paths import canonical, directory_open_flags, read_open_flags
 from .transaction import (
     RESULT_SCHEMA,
@@ -38,14 +38,9 @@ MAX_CHECKPOINT_STATE_BYTES = 8 * 1024 * 1024
 MAX_CHECKPOINT_MESSAGE_BYTES = 64 * 1024
 MAX_CHECKPOINT_RUNTIME_ENTRIES = 4096
 
-BLOCKING_LINT_CATEGORIES = (
-    "dead_links",
-    "ambiguous_targets",
-    "missing_frontmatter",
-    "stale_index_entries",
-    "read_errors",
-    "configuration_errors",
-    "provenance_errors",
+BLOCKING_LINT_CATEGORIES = tuple(
+    category for category, severity in CATEGORY_SEVERITY.items()
+    if severity == "critical"
 )
 
 
