@@ -311,6 +311,7 @@ class OllamaClientTests(unittest.TestCase):
 
         server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         url = f"http://127.0.0.1:{server.server_port}"
         with unittest.mock.patch.object(pdf_extract, "OLLAMA_URL", url):
