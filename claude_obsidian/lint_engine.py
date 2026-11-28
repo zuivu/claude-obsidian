@@ -68,6 +68,7 @@ from claude_obsidian.markdown_links import (
     mask_comments as _mask_comments,
     mask_protected_regions as _mask_markdown_code,
 )
+from claude_obsidian.page_schema import LEGACY_TYPE_ALIASES
 from claude_obsidian.paths import is_name_surrogate
 
 REPORT_VERSION = 1
@@ -97,7 +98,18 @@ CATEGORY_SEVERITY: dict[str, str] = {
     "unused_footnotes": "suggestion",  # C4
     "missing_backlinks": "suggestion",  # C4
     "slug_ambiguous_links": "suggestion",  # C4
+    "unresolved_sources": "warning",  # C4b
+    "unresolved_claims": "warning",  # C4b
+    "missing_sources": "suggestion",  # C18
+    "coverage_gaps": "suggestion",  # C6
 }
+
+# Synthesized page types expected to cite evidence (nvk C18). A `session` page
+# is conversation-derived, nvk's `compiled-from: conversation` exemption, but
+# its links still cover a source (C6).
+_SOURCED_TYPES = frozenset({"entity", "concept", "comparison", "question"})
+_CITING_TYPES = _SOURCED_TYPES | {"session"}
+_DATE_PREFIX_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-")
 
 _FOOTNOTE_DEFINITION_RE = re.compile(r"(?m)^\[\^([^\]\s]+)\]:")
 _FOOTNOTE_REFERENCE_RE = re.compile(r"\[\^([^\]\s]+)\](?!:)")
@@ -1498,15 +1510,21 @@ def _read_ledger(
     return payload, []
 
 
-def _provenance_errors(root: Path, *, as_of: date) -> list[dict[str, str]]:
-    """Validate source and claim ledgers without filesystem writes."""
+def _provenance_errors(
+    root: Path, *, as_of: date
+) -> tuple[list[dict[str, str]], Mapping[str, Any] | None, Mapping[str, Any] | None]:
+    """Validate source and claim ledgers without filesystem writes.
+
+    Return the findings plus the parsed source and claim ledgers (``None`` when
+    absent or unreadable) so page checks reuse one read.
+    """
 
     source_path, claim_path, validate_source, validate_claim = _ledger_contracts()
     source, errors = _read_ledger(root, source_path)
     claim, claim_read_errors = _read_ledger(root, claim_path)
     errors.extend(claim_read_errors)
     if source is None and claim is None:
-        return sorted(errors, key=_entry_sort_key)
+        return sorted(errors, key=_entry_sort_key), source, claim
     if source is None:
         errors.append(
             {
@@ -1514,7 +1532,7 @@ def _provenance_errors(root: Path, *, as_of: date) -> list[dict[str, str]]:
                 "message": "source ledger is required when a claim ledger exists",
             }
         )
-        return sorted(errors, key=_entry_sort_key)
+        return sorted(errors, key=_entry_sort_key), source, claim
     for finding in validate_source(source, vault_root=root, as_of=as_of):
         errors.append(
             {
@@ -1532,7 +1550,17 @@ def _provenance_errors(root: Path, *, as_of: date) -> list[dict[str, str]]:
                     "message": finding["message"],
                 }
             )
-    return sorted(errors, key=_entry_sort_key)
+    return sorted(errors, key=_entry_sort_key), source, claim
+
+
+def _string_values(value: Any) -> list[str]:
+    items = value if isinstance(value, list) else [value]
+    return [item.strip() for item in items if isinstance(item, str) and item.strip()]
+
+
+def _page_type(page: _Page) -> str | None:
+    value = page.frontmatter.values.get("type")
+    return LEGACY_TYPE_ALIASES.get(value, value) if isinstance(value, str) else None
 
 
 def _slugify(value: str) -> str:
@@ -1810,6 +1838,8 @@ def lint_vault(
     # Page names by normalized slug (stem and aliases), as nvk's C4 resolves
     # wikilinks. Directory `_index.md` files are navigation, not owners.
     slug_owners: dict[str, set[str]] = {}
+    # nvk C4b source fallback also ignores a leading YYYY-MM-DD- date.
+    source_slug_owners: dict[str, set[str]] = {}
     for page in wiki_pages:
         stem = PurePosixPath(page.path).stem
         if stem.casefold() == "_index":
@@ -1817,6 +1847,8 @@ def lint_vault(
         for name in (stem, *page.frontmatter.aliases):
             if slug := _slugify(name):
                 slug_owners.setdefault(slug, set()).add(page.path)
+                for key in {slug, _DATE_PREFIX_RE.sub("", slug)}:
+                    source_slug_owners.setdefault(key, set()).add(page.path)
     slug_ambiguous_links: list[dict[str, Any]] = []
     slug_links_seen: set[tuple[str, str]] = set()
     incoming: dict[str, set[str]] = {page.path: set() for page in wiki_pages}
@@ -2027,7 +2059,83 @@ def lint_vault(
     empty_sections.sort(key=_entry_sort_key)
     read_errors.sort(key=_entry_sort_key)
     configuration_errors.sort(key=_entry_sort_key)
-    provenance_errors = _provenance_errors(vault_root, as_of=audit_date)
+    provenance_errors, source_ledger, claim_ledger = _provenance_errors(
+        vault_root, as_of=audit_date
+    )
+
+    # nvk C4b/C18/C6, adapted: `sources` holds wikilinks to source pages and
+    # `claim_ids` names claim-ledger records.
+    page_types = {page.path: _page_type(page) for page in wiki_pages}
+    claims = claim_ledger.get("claims") if claim_ledger is not None else None
+    unresolved_sources: list[dict[str, Any]] = []
+    unresolved_claims: list[dict[str, Any]] = []
+    missing_sources: list[dict[str, Any]] = []
+    cited_sources: set[str] = set()
+    for page in wiki_pages:
+        values = page.frontmatter.values
+        for link in _property_links(page, "sources"):
+            if link.syntax == "property-text" and _URI_SCHEME_RE.match(link.target):
+                continue
+            candidates = resolve(link)
+            if len(candidates) == 1:
+                if page_types[page.path] in _CITING_TYPES:
+                    cited_sources.add(candidates[0].path)
+                continue
+            if candidates and link.syntax == "property-wikilink":
+                continue  # ambiguous_targets reports it
+            entry: dict[str, Any] = {
+                "path": page.path, "line": link.line, "target": link.target,
+                "syntax": link.syntax,
+            }
+            if candidates:
+                entry.update(reason="ambiguous", candidates=[c.path for c in candidates])
+            else:
+                slug = _link_slug(link)
+                matches = sorted(
+                    source_slug_owners.get(slug, set())
+                    | source_slug_owners.get(_DATE_PREFIX_RE.sub("", slug), set()),
+                    key=_path_sort_key,
+                )
+                if len(matches) == 1:
+                    entry.update(
+                        reason="slug-match", candidates=matches,
+                        proposal=f'replace with "[[{PurePosixPath(matches[0]).stem}]]"',
+                    )
+                elif matches:
+                    entry.update(reason="ambiguous-slug", candidates=matches)
+                elif link.syntax == "property-wikilink":
+                    continue  # dead_links reports it
+                else:
+                    entry.update(reason="not-found", candidates=[])
+            unresolved_sources.append(entry)
+        claim_ids = _string_values(values.get("claim_ids"))
+        for claim_id in claim_ids:
+            if claim_ledger is None:
+                reason = "claim-ledger-missing"
+            elif not isinstance(claims, Mapping):
+                continue  # provenance_errors reports the malformed ledger
+            elif claim_id not in claims:
+                reason = "claim-not-found"
+            else:
+                continue
+            unresolved_claims.append({
+                "path": page.path, "line": page.frontmatter.value_lines["claim_ids"],
+                "target": claim_id, "reason": reason,
+            })
+        if (page_types[page.path] in _SOURCED_TYPES
+                and not _string_values(values.get("sources")) and not claim_ids):
+            missing_sources.append({"path": page.path, "type": page_types[page.path]})
+    coverage_gaps = [
+        {"path": page.path}
+        for page in wiki_pages
+        if page_types[page.path] == "source"
+        and page.path not in cited_sources
+        and not any(page_types.get(source) in _CITING_TYPES for source in incoming[page.path])
+    ]
+    unresolved_sources.sort(key=_entry_sort_key)
+    unresolved_claims.sort(key=_entry_sort_key)
+    missing_sources.sort(key=_entry_sort_key)
+    coverage_gaps.sort(key=_entry_sort_key)
     hidden_target_links.sort(key=_entry_sort_key)
     unsupported_fragments.sort(key=_entry_sort_key)
     invalid_frontmatter.sort(key=_entry_sort_key)
@@ -2055,6 +2163,10 @@ def lint_vault(
         "unused_footnotes": unused_footnotes,
         "missing_backlinks": missing_backlinks,
         "slug_ambiguous_links": slug_ambiguous_links,
+        "unresolved_sources": unresolved_sources,
+        "unresolved_claims": unresolved_claims,
+        "missing_sources": missing_sources,
+        "coverage_gaps": coverage_gaps,
     }
     category_counts = {name: len(entries) for name, entries in categories.items()}
     severity_counts = dict.fromkeys(SEVERITIES, 0)
@@ -2263,6 +2375,31 @@ def render_markdown(report: dict[str, Any]) -> str:
                 f"- {_code(item['source'])}:{item['line']} -> {_code(item['target'])}; "
                 f"same normalized name: {', '.join(_code(path) for path in item['candidates'])}"
             ),
+        ),
+        (
+            "Unresolved Sources",
+            "unresolved_sources",
+            lambda item: (
+                f"- {_code(item['path'])}:{item['line']} -> {_code(item['target'])} ({item['reason']})"
+                + (f"; candidates: {', '.join(_code(path) for path in item['candidates'])}"
+                   if item["candidates"] else "")
+                + (f"; proposal: {item['proposal']}" if item.get("proposal") else "")
+            ),
+        ),
+        (
+            "Unresolved Claims",
+            "unresolved_claims",
+            lambda item: f"- {_code(item['path'])}:{item['line']} -> {_code(item['target'])} ({item['reason']})",
+        ),
+        (
+            "Missing Sources",
+            "missing_sources",
+            lambda item: f"- {_code(item['path'])}: {_code(item['type'])} page has no `sources` or `claim_ids`",
+        ),
+        (
+            "Coverage Gaps",
+            "coverage_gaps",
+            lambda item: f"- {_code(item['path'])}: source page is not cited by any synthesized page",
         ),
         (
             "Stale Index Entries",

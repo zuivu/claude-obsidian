@@ -63,6 +63,10 @@ DEFECT_FIXTURES = {
     "unused-footnote": "unused_footnotes",
     "missing-backlink": "missing_backlinks",
     "slug-ambiguous-link": "slug_ambiguous_links",
+    "unresolved-source": "unresolved_sources",
+    "unresolved-claim": "unresolved_claims",
+    "missing-sources": "missing_sources",
+    "coverage-gap": "coverage_gaps",
 }
 
 DEAD_LINK = {"wiki/index.md": (FIXTURES / "clean/wiki/index.md").read_text(encoding="utf-8") + "- [[Gone]]\n"}
@@ -148,6 +152,54 @@ class DefectFixtureTests(unittest.TestCase):
         self.assertEqual(
             ["wiki/Machine Learning.md", "wiki/machine_learning.md"], entries[0]["candidates"]
         )
+
+
+    def test_source_reference_falls_back_to_one_normalized_slug(self) -> None:
+        entries = _lint(FIXTURES / "unresolved-source")["unresolved_sources"]
+        self.assertEqual(1, len(entries))
+        self.assertEqual("slug-match", entries[0]["reason"])
+        self.assertEqual(["wiki/sources/Attention Paper.md"], entries[0]["candidates"])
+        self.assertEqual('replace with "[[Attention Paper]]"', entries[0]["proposal"])
+
+    def test_source_reference_without_any_match_is_not_found(self) -> None:
+        page = (FIXTURES / "clean/wiki/concepts/Topic.md").read_text(encoding="utf-8")
+        page = page.replace('  - "[[Paper]]"\n', '  - "[[Paper]]"\n  - notes/unknown.md\n  - https://example.org/a\n')
+        with _TempVault("clean", {"wiki/concepts/Topic.md": page}) as vault:
+            report = _lint(vault)
+        self.assertEqual({"unresolved_sources"}, _nonzero(report))
+        self.assertEqual(
+            [("notes/unknown.md", "not-found")],
+            [(item["target"], item["reason"]) for item in report["unresolved_sources"]],
+        )
+
+    def test_claim_ids_resolve_against_the_claim_ledger(self) -> None:
+        self.assertEqual(
+            "claim-ledger-missing",
+            _lint(FIXTURES / "unresolved-claim")["unresolved_claims"][0]["reason"],
+        )
+        ledgers = {
+            "wiki/meta/ledgers/source-ledger.json": json.dumps({
+                "schema": "claude-obsidian.source-ledger.v1",
+                "generated_at": "2026-10-01T00:00:00Z", "sources": {},
+            }),
+            "wiki/meta/ledgers/claim-ledger.json": json.dumps({
+                "schema": "claude-obsidian.claim-ledger.v1",
+                "generated_at": "2026-10-01T00:00:00Z", "claims": {},
+            }),
+        }
+        with _TempVault("unresolved-claim", ledgers) as vault:
+            report = _lint(vault)
+        self.assertEqual({"unresolved_claims"}, _nonzero(report))
+        self.assertEqual("claim-not-found", report["unresolved_claims"][0]["reason"])
+
+    def test_a_session_link_covers_a_source_page(self) -> None:
+        note = (
+            "---\ntype: session\ntitle: Reading\nstatus: developing\ncreated: 2026-10-01\n"
+            "updated: 2026-10-01\ntags:\n  - note\n---\n\n# Reading\n\nRead [[Paper]].\n"
+        )
+        index = (FIXTURES / "coverage-gap/wiki/index.md").read_text(encoding="utf-8") + "- [[Reading]]\n"
+        with _TempVault("coverage-gap", {"wiki/Reading.md": note, "wiki/index.md": index}) as vault:
+            self.assertEqual(set(), _nonzero(_lint(vault)))
 
 
 if __name__ == "__main__":
