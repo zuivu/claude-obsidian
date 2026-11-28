@@ -52,8 +52,10 @@ source/claim ledger contract violations. Checks adapted from nvk/llm-wiki add
 footnote integrity, unreciprocated `related` entries, slug-ambiguous wikilinks,
 unresolved `sources` and `claim_ids`, uncited synthesized pages, uncovered
 source pages, tag near-duplicates, legacy `type` aliases, and freshness: a page
-older than its `volatility` window or citing a ledger source past
-`refresh_due`. Report only the
+whose `updated` date is older than its `volatility` window (`hot` 30 days,
+`warm` 180 days, `cold` 365 days; see
+[frontmatter conventions](../wiki/references/frontmatter.md)) or that cites a
+ledger source past `refresh_due`. Report only the
 checks and counts present in its output; do not claim that it performed
 semantic, stylistic, or prose-level contradiction analysis when it did
 not.

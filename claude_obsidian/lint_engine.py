@@ -118,7 +118,7 @@ _SOURCED_TYPES = frozenset({"entity", "concept", "comparison", "question"})
 _CITING_TYPES = _SOURCED_TYPES | {"session"}
 _DATE_PREFIX_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-")
 
-_FOOTNOTE_DEFINITION_RE = re.compile(r"(?m)^\[\^([^\]\s]+)\]:")
+_FOOTNOTE_DEFINITION_RE = re.compile(r"(?m)^(?: {0,3}>[ \t]*)*\[\^([^\]\s]+)\]:")
 _FOOTNOTE_REFERENCE_RE = re.compile(r"\[\^([^\]\s]+)\](?!:)")
 _WIKILINK_SYNTAXES = frozenset({"wikilink", "embed", "property-wikilink"})
 
@@ -1580,14 +1580,30 @@ def _date_value(value: Any) -> date | None:
 
 
 def _tag_key(tag: str) -> str:
-    """Fold case, separators, and one plural `s`, so `LLMs` meets `llm`."""
-    key = re.sub(r"[\s_-]+", "", tag.casefold().lstrip("#"))
-    return key[:-1] if len(key) > 3 and key.endswith("s") and not key.endswith("ss") else key
+    """Fold case, separators, and one plural `s`, so `LLMs` meets `llm`.
+
+    Only an acronym plural or a stem of 4+ characters not ending in s, u or i
+    folds, so `news` stays apart from `new` and `thesis` from `thesi`.
+    """
+    raw = re.sub(r"[\s_-]+", "", tag.lstrip("#"))
+    key, stem = raw.casefold(), raw[:-1]
+    if raw.endswith("s") and (
+        (len(stem) >= 2 and stem.isupper())
+        or (len(stem) >= 4 and not stem.casefold().endswith(("s", "u", "i")))
+    ):
+        return key[:-1]
+    return key
 
 
 def _slugify(value: str) -> str:
-    value = re.sub(r"\s+", "-", value.casefold().replace("_", "-"))
-    return re.sub(r"-+", "-", re.sub(r"[^a-z0-9-]", "", value)).strip("-")
+    """Return a Unicode slug, or "" when only digits remain: too weak to match on."""
+    value = unicodedata.normalize("NFKC", value).casefold().replace("_", "-")
+    value = "".join(
+        character for character in re.sub(r"\s+", "-", value)
+        if character.isalnum() or character == "-" or unicodedata.category(character)[0] == "M"
+    )
+    slug = re.sub(r"-+", "-", value).strip("-")
+    return "" if slug.replace("-", "").isdigit() else slug
 
 
 def _link_slug(link: _Link) -> str:
@@ -1869,7 +1885,7 @@ def lint_vault(
         for name in (stem, *page.frontmatter.aliases):
             if slug := _slugify(name):
                 slug_owners.setdefault(slug, set()).add(page.path)
-                for key in {slug, _DATE_PREFIX_RE.sub("", slug)}:
+                for key in {slug, _slugify(_DATE_PREFIX_RE.sub("", slug))} - {""}:
                     source_slug_owners.setdefault(key, set()).add(page.path)
     slug_ambiguous_links: list[dict[str, Any]] = []
     slug_links_seen: set[tuple[str, str]] = set()
@@ -2114,8 +2130,14 @@ def lint_vault(
                 "path": page.path, "line": link.line, "target": link.target,
                 "syntax": link.syntax,
             }
+            source_path = source_paths.get(link.source)
             if candidates:
                 entry.update(reason="ambiguous", candidates=[c.path for c in candidates])
+            elif (_confined_hidden_target(vault_root, link, canonical_wiki_prefix,
+                                          source_path, resolution_scope)
+                  or (not _supports_hidden_checks() and _hidden_target_queries(
+                      link, canonical_wiki_prefix, source_path, resolution_scope))):
+                continue  # an unindexed `.raw/` payload exists, or cannot be checked here
             else:
                 slug = _link_slug(link)
                 matches = sorted(
