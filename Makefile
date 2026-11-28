@@ -3,6 +3,9 @@
 PYTHON ?= python3
 export PYTHONDONTWRITEBYTECODE := 1
 
+# Tests must never touch a real vault selected through the caller's environment.
+unexport CLAUDE_OBSIDIAN_VAULT WIKI_LOCK_VAULT CLAUDE_OBSIDIAN_SESSION_CONTEXT CLAUDE_OBSIDIAN_SESSION_CONTEXT_VAULT
+
 .PHONY: help test test-python test-shell test-contracts test-package validate \
 	setup-dragonscale setup-retrieve setup-mode
 
