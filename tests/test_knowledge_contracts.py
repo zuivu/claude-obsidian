@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -18,7 +19,9 @@ sys.path.insert(0, str(ROOT))
 
 from claude_obsidian.lint_engine import lint_vault
 from claude_obsidian.page_schema import PAGE_TYPES
-from claude_obsidian.transaction import BUNDLE_SCHEMA, inspect_bundle
+from claude_obsidian.ledgers import stable_source_id
+from claude_obsidian.transaction import BUNDLE_SCHEMA, TransactionError, inspect_bundle
+from claude_obsidian.workflow import inspect_workflow
 
 
 def _frontmatter(path: Path) -> str:
@@ -189,6 +192,55 @@ class KnowledgeContractTests(unittest.TestCase):
         self.assertIn("is something to report, not to perform", skill)
         self.assertIn("run one bounded search", skill)
         self.assertIn("never drop the filter silently", skill)
+
+    def test_save_raw_mode_routes_through_a_complete_ingest(self) -> None:
+        skill = (ROOT / "skills/save/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("## Raw mode", skill)
+        self.assertIn("explicitly asks", skill)
+        self.assertIn("Never choose it automatically", skill)
+        self.assertIn("operation_type: ingest", skill)
+        templates = set(re.findall(r"`(\.raw/[^`]+)`", skill))
+        self.assertEqual({".raw/conversations/YYYY-MM-DD-<slug>.md"}, templates)
+        ingest = (ROOT / "skills/wiki-ingest/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn(templates.pop(), ingest)
+
+        raw = ".raw/conversations/2026-10-17-design-chat.md"
+        payload = "# Design chat\n\nUser: keep the API small.\n"
+        digest = hashlib.sha256(payload.encode()).hexdigest()
+        sources = {"schema": "claude-obsidian.source-ledger.v1",
+                   "generated_at": "2026-10-17T00:00:00Z",
+                   "sources": {stable_source_id("file", raw, digest): {
+                       "origin": {"kind": "file", "locator": raw},
+                       "content_kind": "conversation", "title": "Design chat",
+                       "authority": "unknown", "content_sha256": digest,
+                       "ingested_at": "2026-10-17", "retrieved_at": None,
+                       "refresh_due": None, "review_status": "unreviewed",
+                       "independence_key": None,
+                       "pages": ["wiki/sources/Design chat.md"], "supersedes": None}}}
+        claims = {"schema": "claude-obsidian.claim-ledger.v1",
+                  "generated_at": "2026-10-17T00:00:00Z", "claims": {}}
+        writes = [
+            {"path": raw, "content": payload},
+            {"path": "wiki/sources/Design chat.md", "content": "# Design chat\n\nDigest.\n"},
+            {"path": "wiki/index.md", "content": "# Index\n\n[[wiki/sources/Design chat]]\n"},
+            {"path": "wiki/log.md", "content": "## [2026-10-17] ingest | Design chat\n"},
+            {"path": "wiki/hot.md", "content": "# Recent\n\n[[wiki/sources/Design chat]]\n"},
+            {"path": "wiki/meta/ledgers/source-ledger.json", "content": json.dumps(sources)},
+            {"path": "wiki/meta/ledgers/claim-ledger.json", "content": json.dumps(claims)},
+        ]
+        bundle = {"schema": BUNDLE_SCHEMA, "operation_id": "save-raw-mode",
+                  "operation_type": "ingest",
+                  "expected_hashes": {write["path"]: None for write in writes},
+                  "writes": [dict(write, mode="create") for write in writes]}
+        with tempfile.TemporaryDirectory() as directory:
+            vault = Path(directory) / "vault"
+            (vault / "wiki").mkdir(parents=True)
+            report = inspect_workflow(vault, bundle)
+            self.assertTrue(report["workflow_complete"], report)
+            self.assertIn(raw, report["changed_paths"])
+            as_save = dict(bundle, operation_type="save")
+            with self.assertRaises(TransactionError):
+                inspect_bundle(vault, as_save)
 
     def test_marketplace_uninstall_uses_the_declared_name(self) -> None:
         marketplace = json.loads(
